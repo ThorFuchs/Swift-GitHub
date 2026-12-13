@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- **`GitHubWorkspace` module.** `GitHubWorkspace` edits a branch without a
+  clone: `entries(in:)` lists directories with the unpublished changes,
+  `contents(of:)`, `write(_:to:)`, `delete(_:)` and `move(_:to:)` edit files,
+  and `publish(message:to:)` publishes everything as one commit on the branch
+  or on a new branch with a pull request. A branch that moved is built upon;
+  changes by others to the same files throw `conflict(paths:)` and keep the
+  edits; a branch that moves while publishing is retried. Trees are loaded
+  per directory and cached by SHA. `Changeset` is `Codable` for saving
+  unpublished work.
+- `GitHubAPI`: `branchReference`, `createBranch`, `updateBranch`, `commit`,
+  `createBlob`, `createTree` with `GitHubTreeChange`, `createCommit` and
+  `createPullRequest`, with `GitHubReference`, `GitHubCommit` and
+  `GitHubPullRequest`.
+
 - **`GitHubAPI` module.** `GitHubClient`, an actor for the GitHub REST API:
   - sends GitHub's required headers and the token from a
     `GitHubCredentialProvider`, asked before every request;
