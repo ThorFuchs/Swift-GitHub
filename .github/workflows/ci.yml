@@ -1,0 +1,89 @@
+name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  linux:
+    name: Linux (Swift 6.4, ${{ matrix.architecture }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - architecture: x86_64
+            runner: ubuntu-24.04
+          - architecture: arm64
+            runner: ubuntu-24.04-arm
+    # Official Swift 6.4.0 Ubuntu 24.04 multi-architecture OCI index.
+    container: swift@sha256:31d14d727f4451f25e29bac9c42563a098c39ac66415e8bad970f48038e38aca
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - name: Check that all dependencies use version requirements
+        run: sh Tools/check-versioned-dependencies.sh
+      - run: swift build
+      - run: swift test
+      - run: swift build -c release
+  macos:
+    name: macOS
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: swift --version
+      - run: swift build
+      - run: swift test
+      - run: swift build -c release
+      - name: Build for the iOS Simulator
+        run: |
+          xcodebuild -list
+          # Xcode names the scheme after the package when there is one product.
+          SCHEME=$(xcodebuild -list -json | python3 -c '
+          import json, sys
+          schemes = json.load(sys.stdin)["workspace"]["schemes"]
+          for name in ("GitHubAPI", "Swift-GitHub", "Swift-GitHub-Package"):
+              if name in schemes:
+                  print(name); sys.exit(0)
+          sys.exit("No package scheme in " + ", ".join(schemes))
+          ')
+          xcodebuild -scheme "$SCHEME" -destination 'generic/platform=iOS Simulator' build
+  thread-sanitizer:
+    name: Thread Sanitizer (Swift 6.4)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      # TSan needs a compatible address-space layout. This setting applies
+      # only to the disposable GitHub-hosted VM.
+      - name: Configure disposable runner for TSan
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Test with Thread Sanitizer
+        run: >
+          docker run --rm -v "$PWD:/package" -w /package
+          swift@sha256:31d14d727f4451f25e29bac9c42563a098c39ac66415e8bad970f48038e38aca
+          swift test --sanitize=thread
+  documentation:
+    name: Documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: swift@sha256:31d14d727f4451f25e29bac9c42563a098c39ac66415e8bad970f48038e38aca
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: sh Tools/build-docc.sh
