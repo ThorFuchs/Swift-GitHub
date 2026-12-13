@@ -7,6 +7,7 @@ let package = Package(
     platforms: [.macOS(.v15), .iOS(.v18)],
     products: [
         .library(name: "GitHubAPI", targets: ["GitHubAPI"]),
+        .library(name: "GitHubWorkspace", targets: ["GitHubWorkspace"]),
     ],
     dependencies: [
         .package(url: "https://github.com/ThorFuchs/Swift-JSON.git", from: "1.12.0"),
@@ -22,9 +23,24 @@ let package = Package(
                 .enableUpcomingFeature("InternalImportsByDefault"),
             ]
         ),
+        .target(
+            name: "GitHubWorkspace",
+            dependencies: [
+                "GitHubAPI",
+                .product(name: "JSON", package: "Swift-JSON"),
+            ],
+            swiftSettings: [
+                .enableUpcomingFeature("ExistentialAny"),
+                .enableUpcomingFeature("InternalImportsByDefault"),
+            ]
+        ),
         .testTarget(
             name: "GitHubAPITests",
             dependencies: ["GitHubAPI"]
+        ),
+        .testTarget(
+            name: "GitHubWorkspaceTests",
+            dependencies: ["GitHubWorkspace", "GitHubAPI"]
         ),
     ],
     swiftLanguageModes: [.v6]

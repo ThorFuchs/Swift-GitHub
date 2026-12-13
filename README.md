@@ -10,11 +10,8 @@ by any app on macOS, iOS and Linux.
 
 | Product | Contents |
 | --- | --- |
-| `GitHubAPI` | REST client, device flow sign-in, errors, rate limits, pages; accounts, repositories, branches, contents, trees and blobs |
-
-Planned: `GitHubWorkspace`, which collects edits to several files as
-unpublished changes and publishes them as one commit (blobs, tree, commit,
-ref update), rebasing onto a branch that moved and reporting real conflicts.
+| `GitHubAPI` | REST client, device flow sign-in, errors, rate limits, pages; accounts, repositories, branches, contents, Git data (references, commits, trees, blobs) and pull requests |
+| `GitHubWorkspace` | Edit a branch without a clone: browse it, collect changes as unpublished edits, publish them as one commit or as a new branch with a pull request |
 
 ## Usage
 
@@ -32,6 +29,26 @@ let me = try await client.authenticatedUser()
 let repositories = try await client.allItems(from: client.repositories())
 let readme = try await client.fileData(owner: me.login, repository: "notes", path: "README.md")
 ```
+
+### Editing a branch
+
+```swift
+import GitHubWorkspace
+
+let workspace = try await GitHubWorkspace.open(client: client, owner: me.login, repository: "notes")
+let entries = try await workspace.entries(in: "docs")       // with .added, .modified, .deleted
+try await workspace.write(Data("# Notes\n".utf8), to: "README.md")
+try await workspace.move("draft.md", to: "docs/idea.md")
+let saved = try await workspace.changeset.encoded()         // keep unpublished work
+
+let result = try await workspace.publish(message: "Update the notes")
+// or: .newBranch("notes/update", pullRequest: PullRequestOptions(isDraft: true))
+```
+
+Nothing reaches GitHub before `publish`. If the branch moved in the
+meantime, the commit is built on its new state; only if someone changed one
+of the same files does `publish` throw `GitHubWorkspaceError.conflict(paths:)`
+and keep the changes. File modes, such as executables, are kept.
 
 `fileData` reads files of any size up to 100 MB: GitHub's contents endpoint
 includes content only up to 1 MB, so larger files are read through their blob.
