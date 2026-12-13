@@ -4,7 +4,7 @@ Edit GitHub repositories from Swift through the REST API, without Git or a
 local clone. Built for [CodeDocs](https://github.com/ThorFuchs/CodeDocs), usable
 by any app on macOS, iOS and Linux.
 
-> Early development. The API may change until 1.0.
+> Version 0.1. The API may change between minor versions until 1.0.
 
 ## Products
 
@@ -61,7 +61,27 @@ permissions (for editing: *Contents: read and write*, *Metadata: read*), only
 for the repositories the user installs it on, and needs no scopes. Its tokens
 expire after eight hours and come with a refresh token.
 
-A personal access token works too: `GitHubClient(token: GitHubToken(pat))`.
+`GitHubSession` does all of this for an app: it signs in with device flow,
+keeps the token in a `GitHubCredentialStore` (`KeychainCredentialStore` on
+Apple platforms, readable after first unlock and never synced) and renews it
+five minutes before it expires, once for all concurrent requests. Device
+flow tokens renew without a client secret. Pass the session to the client:
+
+```swift
+let session = GitHubSession(
+    deviceFlow: GitHubDeviceFlow(clientID: "Iv1.0123456789abcdef"),
+    store: KeychainCredentialStore(service: "io.github.thorfuchs.CodeDocs.GitHub")
+)
+let client = GitHubClient(credentials: session)
+if try await session.credential() == nil {
+    try await session.signIn { authorization in
+        await show(authorization.userCode, authorization.verificationURL)
+    }
+}
+```
+
+A personal access token works too: `GitHubClient(token: GitHubToken(pat))`,
+or `session.signIn(with:)` to keep it in the store.
 For tokens that change, such as one read from the keychain or refreshed
 before it expires, implement `GitHubCredentialProvider`; the client asks it
 before every request.
@@ -93,10 +113,13 @@ Swift 6.4. macOS 15, iOS 18 or Linux. JSON is read and written with
 [Swift-JSON](https://github.com/ThorFuchs/Swift-JSON) 1.12 or later.
 
 ```swift
-.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", branch: "main")
+.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.1.0")
 ```
 
-Use a version requirement once 0.1.0 is tagged.
+Then depend on `.product(name: "GitHubAPI", package: "Swift-GitHub")` and,
+for editing branches, `.product(name: "GitHubWorkspace", package: "Swift-GitHub")`.
+Before 1.0, minor versions may change the API; use
+`.upToNextMinor(from: "0.1.0")` to stay on compatible releases.
 
 ## Development
 
