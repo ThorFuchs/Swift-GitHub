@@ -61,7 +61,27 @@ permissions (for editing: *Contents: read and write*, *Metadata: read*), only
 for the repositories the user installs it on, and needs no scopes. Its tokens
 expire after eight hours and come with a refresh token.
 
-A personal access token works too: `GitHubClient(token: GitHubToken(pat))`.
+`GitHubSession` does all of this for an app: it signs in with device flow,
+keeps the token in a `GitHubCredentialStore` (`KeychainCredentialStore` on
+Apple platforms, readable after first unlock and never synced) and renews it
+five minutes before it expires, once for all concurrent requests. Device
+flow tokens renew without a client secret. Pass the session to the client:
+
+```swift
+let session = GitHubSession(
+    deviceFlow: GitHubDeviceFlow(clientID: "Iv1.0123456789abcdef"),
+    store: KeychainCredentialStore(service: "io.github.thorfuchs.CodeDocs.GitHub")
+)
+let client = GitHubClient(credentials: session)
+if try await session.credential() == nil {
+    try await session.signIn { authorization in
+        await show(authorization.userCode, authorization.verificationURL)
+    }
+}
+```
+
+A personal access token works too: `GitHubClient(token: GitHubToken(pat))`,
+or `session.signIn(with:)` to keep it in the store.
 For tokens that change, such as one read from the keychain or refreshed
 before it expires, implement `GitHubCredentialProvider`; the client asks it
 before every request.

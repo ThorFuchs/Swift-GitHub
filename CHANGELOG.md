@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Sign-in that lasts.** `GitHubSession` signs in with device flow or a
+  personal access token, keeps the credential in a `GitHubCredentialStore`
+  and renews expiring tokens five minutes early, sharing one renewal between
+  concurrent requests. It is a `GitHubCredentialProvider`, so a client uses
+  it directly. `KeychainCredentialStore` (Apple platforms) and
+  `InMemoryCredentialStore` store `GitHubStoredCredential`.
+  `GitHubDeviceFlow.refresh(_:)` renews a token; `GitHubToken` is `Codable`.
+
 - **`GitHubWorkspace` module.** `GitHubWorkspace` edits a branch without a
   clone: `entries(in:)` lists directories with the unpublished changes,
   `contents(of:)`, `write(_:to:)`, `delete(_:)` and `move(_:to:)` edit files,

@@ -42,7 +42,7 @@ public struct GitHubConfiguration: Hashable, Sendable {
 /// An access token for the GitHub API.
 ///
 /// Its description never shows the token, so it can't leak into logs.
-public struct GitHubToken: Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+public struct GitHubToken: Codable, Hashable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     /// The token text.
     public let value: String
 
@@ -59,6 +59,23 @@ public struct GitHubToken: Hashable, Sendable, CustomStringConvertible, CustomDe
 
     /// `GitHubToken(redacted)`.
     public var debugDescription: String { description }
+
+    /// Decodes a token from a string.
+    ///
+    /// - Parameter decoder: The decoder.
+    /// - Throws: `DecodingError` if the value isn't a string.
+    public init(from decoder: any Decoder) throws {
+        value = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    /// Encodes the token as a string.
+    ///
+    /// - Parameter encoder: The encoder.
+    /// - Throws: The encoder's error.
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
 }
 
 /// Supplies the token for each request a ``GitHubClient`` sends.

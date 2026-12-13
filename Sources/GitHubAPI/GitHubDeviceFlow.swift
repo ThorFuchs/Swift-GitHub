@@ -121,15 +121,42 @@ public struct GitHubDeviceFlow: Sendable {
                     throw GitHubError.deviceFlow(failure.failure)
                 }
             }
-            let body = try GitHubJSON.decode(TokenBody.self, from: response.body)
-            return GitHubAccessToken(
-                token: GitHubToken(body.access_token),
-                scopes: body.scope.map { $0.split(separator: ",").map(String.init) } ?? [],
-                expiresIn: body.expires_in.map { Duration.seconds($0) },
-                refreshToken: body.refresh_token.map(GitHubToken.init),
-                refreshTokenExpiresIn: body.refresh_token_expires_in.map { Duration.seconds($0) }
-            )
+            return try Self.accessToken(from: response)
         }
+    }
+
+    /// Renews an expiring token with its refresh token.
+    ///
+    /// GitHub App tokens expire after eight hours unless the app opts out.
+    /// Tokens from device flow can be renewed without a client secret.
+    ///
+    /// - Parameter refreshToken: The refresh token from the last sign-in or
+    ///   renewal.
+    /// - Returns: A new token and a new refresh token; the old ones stop
+    ///   working.
+    /// - Throws: ``GitHubError/deviceFlow(_:)`` if GitHub refuses, for
+    ///   example because the refresh token expired, or the transport's error.
+    public func refresh(_ refreshToken: GitHubToken) async throws -> GitHubAccessToken {
+        let response = try await post("login/oauth/access_token", fields: [
+            ("client_id", clientID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refreshToken.value),
+        ])
+        if let failure = try? GitHubJSON.decode(FailureBody.self, from: response.body) {
+            throw GitHubError.deviceFlow(failure.failure)
+        }
+        return try Self.accessToken(from: response)
+    }
+
+    private static func accessToken(from response: HTTPResponse) throws -> GitHubAccessToken {
+        let body = try GitHubJSON.decode(TokenBody.self, from: response.body)
+        return GitHubAccessToken(
+            token: GitHubToken(body.access_token),
+            scopes: body.scope.map { $0.split(separator: ",").map(String.init) } ?? [],
+            expiresIn: body.expires_in.map { Duration.seconds($0) },
+            refreshToken: body.refresh_token.map(GitHubToken.init),
+            refreshTokenExpiresIn: body.refresh_token_expires_in.map { Duration.seconds($0) }
+        )
     }
 
     // MARK: - Internals

@@ -39,6 +39,10 @@ the token in descriptions or logs.
 
 ### Signing in
 
+- ``GitHubSession``
+- ``GitHubStoredCredential``
+- ``GitHubCredentialStore``
+- ``InMemoryCredentialStore``
 - ``GitHubDeviceFlow``
 - ``GitHubDeviceAuthorization``
 - ``GitHubAccessToken``
