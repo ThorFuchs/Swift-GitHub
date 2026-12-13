@@ -4,7 +4,7 @@ Edit GitHub repositories from Swift through the REST API, without Git or a
 local clone. Built for [CodeDocs](https://github.com/ThorFuchs/CodeDocs), usable
 by any app on macOS, iOS and Linux.
 
-> Early development. The API may change until 1.0.
+> Version 0.1. The API may change between minor versions until 1.0.
 
 ## Products
 
@@ -113,10 +113,13 @@ Swift 6.4. macOS 15, iOS 18 or Linux. JSON is read and written with
 [Swift-JSON](https://github.com/ThorFuchs/Swift-JSON) 1.12 or later.
 
 ```swift
-.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", branch: "main")
+.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.1.0")
 ```
 
-Use a version requirement once 0.1.0 is tagged.
+Then depend on `.product(name: "GitHubAPI", package: "Swift-GitHub")` and,
+for editing branches, `.product(name: "GitHubWorkspace", package: "Swift-GitHub")`.
+Before 1.0, minor versions may change the API; use
+`.upToNextMinor(from: "0.1.0")` to stay on compatible releases.
 
 ## Development
 

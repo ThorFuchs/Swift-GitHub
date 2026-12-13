@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.0
+
+First release.
+
 - **Sign-in that lasts.** `GitHubSession` signs in with device flow or a
   personal access token, keeps the credential in a `GitHubCredentialStore`
   and renews expiring tokens five minutes early, sharing one renewal between
