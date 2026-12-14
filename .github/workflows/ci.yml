@@ -44,9 +44,12 @@ jobs:
         with:
           persist-credentials: false
       - run: swift --version
-      - run: swift build
-      - run: swift test
-      - run: swift build -c release
+      # Platform-independent tests run on Linux only. macOS builds everything,
+      # including the tests, and runs the keychain test, the only one that
+      # needs Apple's Security framework.
+      - run: swift build --build-tests
+      - name: Test the keychain credential store
+        run: swift test --skip-build --filter 'SessionTests/keychain'
       - name: Build for the iOS Simulator
         run: |
           xcodebuild -list
