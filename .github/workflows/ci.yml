@@ -1,6 +1,9 @@
 name: CI
 on:
+  # Branch pushes are covered by their pull request; running both would
+  # start every job, including macOS, twice.
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
