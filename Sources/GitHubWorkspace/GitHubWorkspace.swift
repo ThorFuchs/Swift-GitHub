@@ -27,6 +27,14 @@ public actor GitHubWorkspace {
     public private(set) var changeset: Changeset
     /// Trees by SHA. Git objects never change, so entries never go stale.
     private var trees: [String: GitHubTree] = [:]
+    /// Tells this workspace's ``WorkspaceFileVersion`` values from others'.
+    private nonisolated let identity = UUID()
+    /// The last generation handed out; it only grows.
+    private var generation: UInt64 = 0
+    /// The generation of the last change to the base commit.
+    private var baseGeneration: UInt64 = 0
+    /// The generation of each path's last local change since the base changed.
+    private var pathGenerations: [String: UInt64] = [:]
 
     /// The branch being edited.
     public var location: RepositoryLocation {
@@ -176,8 +184,9 @@ public actor GitHubWorkspace {
     ///   or the transport's error.
     public func write(_ content: Data, to path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await baseFile(at: path)
+        let base = try await currentBaseFile(at: path)
         changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
     }
 
     /// Deletes a file.
@@ -188,11 +197,12 @@ public actor GitHubWorkspace {
     ///   `GitHubError`, or the transport's error.
     public func delete(_ path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await baseFile(at: path)
+        let base = try await currentBaseFile(at: path)
         if base == nil, changeset[path] == nil {
             throw GitHubWorkspaceError.notFound(path)
         }
         changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
     }
 
     /// Moves a file: writes its content to the new path and deletes the old one.
@@ -228,13 +238,137 @@ public actor GitHubWorkspace {
     ///
     /// - Parameter path: The file's path from the repository root.
     public func discardChanges(to path: String) {
-        guard let path = try? WorkspacePath.normalize(path) else { return }
+        guard let path = try? WorkspacePath.normalize(path), changeset[path] != nil else { return }
         changeset.discard(path)
+        advance(path)
     }
 
     /// Drops all unpublished changes.
     public func discardAllChanges() {
+        let paths = changeset.paths
         changeset.discardAll()
+        advance(paths)
+    }
+
+    // MARK: - Conditional editing
+
+    /// The version of a file in this workspace, without reading it.
+    ///
+    /// Pair it with content you already have, or use ``observe(_:)`` to read
+    /// both together.
+    ///
+    /// - Parameter path: The file's path from the repository root.
+    /// - Returns: The current version.
+    /// - Throws: ``GitHubWorkspaceError/invalidPath(_:)``.
+    public func version(of path: String) throws -> WorkspaceFileVersion {
+        currentVersion(of: try WorkspacePath.normalize(path))
+    }
+
+    /// Reads a file and its version together.
+    ///
+    /// A missing or deleted file has `nil` content and still has a version,
+    /// so a later write expecting it creates the file only if no one else
+    /// did in the meantime.
+    ///
+    /// - Parameter path: The file's path from the repository root.
+    /// - Returns: The content and the version it belongs to.
+    /// - Throws: ``GitHubWorkspaceError/notAFile(_:)`` for a directory,
+    ///   ``GitHubWorkspaceError/invalidPath(_:)``, `CancellationError`,
+    ///   `GitHubError`, or the transport's error.
+    public func observe(_ path: String) async throws -> WorkspaceFile {
+        let path = try WorkspacePath.normalize(path)
+        while true {
+            let version = currentVersion(of: path)
+            let content: Data?
+            do {
+                content = try await contents(of: path)
+            } catch GitHubWorkspaceError.notFound {
+                content = nil
+            }
+            try Task.checkCancellation()
+            // An edit while the content loaded: read again.
+            if version == currentVersion(of: path) {
+                return WorkspaceFile(path: path, content: content, version: version)
+            }
+        }
+    }
+
+    /// Sets a file's content if it's still at the expected version.
+    ///
+    /// The version is checked after the last suspension, right before the
+    /// changeset changes, so an older save can't replace a newer one.
+    ///
+    /// - Parameters:
+    ///   - content: The new content.
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the content is based on.
+    /// - Returns: The file's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   `CancellationError`, and the errors of ``write(_:to:)``. Nothing
+    ///   changes then.
+    @discardableResult
+    public func write(
+        _ content: Data, to path: String, expecting version: WorkspaceFileVersion
+    ) async throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try check(version, for: path)
+        let base = try await currentBaseFile(at: path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
+        return currentVersion(of: path)
+    }
+
+    /// Deletes a file if it's still at the expected version.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the deletion is based on.
+    /// - Returns: The path's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   `CancellationError`, and the errors of ``delete(_:)``. Nothing
+    ///   changes then.
+    @discardableResult
+    public func delete(_ path: String, expecting version: WorkspaceFileVersion) async throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try check(version, for: path)
+        let base = try await currentBaseFile(at: path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        if base == nil, changeset[path] == nil {
+            throw GitHubWorkspaceError.notFound(path)
+        }
+        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
+        return currentVersion(of: path)
+    }
+
+    /// Drops the unpublished change to a file if it's still at the expected
+    /// version.
+    ///
+    /// Without a change, nothing happens and the version stays the same.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the discard is based on.
+    /// - Returns: The path's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   ``GitHubWorkspaceError/invalidPath(_:)``, or `CancellationError`.
+    ///   Nothing changes then.
+    @discardableResult
+    public func discardChanges(to path: String, expecting version: WorkspaceFileVersion) throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        if changeset[path] != nil {
+            changeset.discard(path)
+            advance(path)
+        }
+        return currentVersion(of: path)
     }
 
     // MARK: - Publishing
@@ -340,6 +474,42 @@ public actor GitHubWorkspace {
         var location = changeset.location
         location.branch = branch
         changeset = Changeset(location: location, baseCommitSHA: commit.sha, baseTreeSHA: commit.treeSHA)
+        advanceBase()
+    }
+
+    // MARK: - Versions
+
+    private func currentVersion(of path: String) -> WorkspaceFileVersion {
+        WorkspaceFileVersion(
+            workspace: identity, path: path, generation: max(baseGeneration, pathGenerations[path] ?? 0)
+        )
+    }
+
+    private func check(_ version: WorkspaceFileVersion, for path: String) throws {
+        let current = currentVersion(of: path)
+        guard version == current else {
+            throw WorkspaceVersionConflict(path: path, expected: version, current: current)
+        }
+    }
+
+    /// Gives paths a new generation after a local change.
+    private func advance(_ paths: String...) {
+        advance(paths)
+    }
+
+    private func advance(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        generation += 1
+        for path in paths {
+            pathGenerations[path] = generation
+        }
+    }
+
+    /// Gives every path a new generation after the base commit changed.
+    private func advanceBase() {
+        generation += 1
+        baseGeneration = generation
+        pathGenerations = [:]
     }
 
     private static func firstLine(of message: String) -> String {
@@ -363,6 +533,16 @@ public actor GitHubWorkspace {
         guard let entry = try await entry(at: path, under: changeset.baseTreeSHA) else { return nil }
         guard entry.kind == .blob else { throw GitHubWorkspaceError.notAFile(path) }
         return entry
+    }
+
+    /// The file at a path in the base commit, looked up again if the base
+    /// changed while loading, so the result belongs to the current base.
+    private func currentBaseFile(at path: String) async throws -> GitHubTree.Entry? {
+        while true {
+            let tree = changeset.baseTreeSHA
+            let base = try await baseFile(at: path)
+            if tree == changeset.baseTreeSHA { return base }
+        }
     }
 
     private func loadTree(_ sha: String) async throws -> GitHubTree {
@@ -502,6 +682,75 @@ public struct WorkspaceEntry: Hashable, Sendable, Identifiable {
         self.kind = kind
         self.status = status
         self.size = size
+    }
+}
+
+/// A file's version in one ``GitHubWorkspace``.
+///
+/// Every local change to the path, including writes, deletions, moves and
+/// discards, and every change of the base commit, such as publishing, gives
+/// it a new version. Versions never repeat, so writing the same content back
+/// doesn't bring an old version back.
+///
+/// A version belongs to the workspace instance that made it. It isn't
+/// `Codable`: a workspace reopened from a saved ``Changeset`` starts new
+/// versions, and versions from before are stale there.
+public struct WorkspaceFileVersion: Hashable, Sendable, CustomStringConvertible {
+    let workspace: UUID
+    /// The file's path from the repository root.
+    public let path: String
+    let generation: UInt64
+
+    public var description: String {
+        "\(path)@\(generation)"
+    }
+}
+
+/// A file's content together with its version.
+public struct WorkspaceFile: Hashable, Sendable {
+    /// The path from the repository root.
+    public var path: String
+    /// The content with the unpublished changes, or `nil` if there's no such
+    /// file or it's deleted.
+    public var content: Data?
+    /// The version the content belongs to.
+    public var version: WorkspaceFileVersion
+
+    /// Creates a file.
+    ///
+    /// - Parameters:
+    ///   - path: The path from the repository root.
+    ///   - content: The content, or `nil` for no file.
+    ///   - version: The version the content belongs to.
+    public init(path: String, content: Data?, version: WorkspaceFileVersion) {
+        self.path = path
+        self.content = content
+        self.version = version
+    }
+}
+
+/// A conditional edit found the file changed since the expected version.
+///
+/// Nothing changed. Read the file again with
+/// ``GitHubWorkspace/observe(_:)`` to decide what to do.
+public struct WorkspaceVersionConflict: Error, Hashable, Sendable {
+    /// The file's path from the repository root.
+    public var path: String
+    /// The version the edit expected.
+    public var expected: WorkspaceFileVersion
+    /// The file's version now.
+    public var current: WorkspaceFileVersion
+
+    /// Creates a conflict.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - expected: The version the edit expected.
+    ///   - current: The file's version now.
+    public init(path: String, expected: WorkspaceFileVersion, current: WorkspaceFileVersion) {
+        self.path = path
+        self.expected = expected
+        self.current = current
     }
 }
 

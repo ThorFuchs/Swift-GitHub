@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Conditional local edits** (#5). `GitHubWorkspace.observe(_:)` reads a
+  file with its `WorkspaceFileVersion`; `write(_:to:expecting:)`,
+  `delete(_:expecting:)` and `discardChanges(to:expecting:)` apply only if
+  the file is still at that version and otherwise throw
+  `WorkspaceVersionConflict`, keeping the newer edit. `version(of:)` returns
+  a version without reading. The existing unconditional API is unchanged and
+  also gives paths new versions.
+- Writes and deletions look up the file's base again if the base commit
+  changed while they waited.
+- `GitHubAPI`: a request cancelled while decoding throws `CancellationError`
+  instead of `GitHubError.invalidResponse`.
+
 ## 0.1.0
 
 First release.
