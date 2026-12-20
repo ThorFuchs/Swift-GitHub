@@ -27,6 +27,14 @@ public actor GitHubWorkspace {
     public private(set) var changeset: Changeset
     /// Trees by SHA. Git objects never change, so entries never go stale.
     private var trees: [String: GitHubTree] = [:]
+    /// Tells this workspace's ``WorkspaceFileVersion`` values from others'.
+    private nonisolated let identity = UUID()
+    /// The last generation handed out; it only grows.
+    private var generation: UInt64 = 0
+    /// The generation of the last change to the base commit.
+    private var baseGeneration: UInt64 = 0
+    /// The generation of each path's last local change since the base changed.
+    private var pathGenerations: [String: UInt64] = [:]
 
     /// The branch being edited.
     public var location: RepositoryLocation {
@@ -176,8 +184,9 @@ public actor GitHubWorkspace {
     ///   or the transport's error.
     public func write(_ content: Data, to path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await baseFile(at: path)
+        let base = try await currentBaseFile(at: path)
         changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
     }
 
     /// Deletes a file.
@@ -188,11 +197,12 @@ public actor GitHubWorkspace {
     ///   `GitHubError`, or the transport's error.
     public func delete(_ path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await baseFile(at: path)
+        let base = try await currentBaseFile(at: path)
         if base == nil, changeset[path] == nil {
             throw GitHubWorkspaceError.notFound(path)
         }
         changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
     }
 
     /// Moves a file: writes its content to the new path and deletes the old one.
@@ -228,13 +238,137 @@ public actor GitHubWorkspace {
     ///
     /// - Parameter path: The file's path from the repository root.
     public func discardChanges(to path: String) {
-        guard let path = try? WorkspacePath.normalize(path) else { return }
+        guard let path = try? WorkspacePath.normalize(path), changeset[path] != nil else { return }
         changeset.discard(path)
+        advance(path)
     }
 
     /// Drops all unpublished changes.
     public func discardAllChanges() {
+        let paths = changeset.paths
         changeset.discardAll()
+        advance(paths)
+    }
+
+    // MARK: - Conditional editing
+
+    /// The version of a file in this workspace, without reading it.
+    ///
+    /// Pair it with content you already have, or use ``observe(_:)`` to read
+    /// both together.
+    ///
+    /// - Parameter path: The file's path from the repository root.
+    /// - Returns: The current version.
+    /// - Throws: ``GitHubWorkspaceError/invalidPath(_:)``.
+    public func version(of path: String) throws -> WorkspaceFileVersion {
+        currentVersion(of: try WorkspacePath.normalize(path))
+    }
+
+    /// Reads a file and its version together.
+    ///
+    /// A missing or deleted file has `nil` content and still has a version,
+    /// so a later write expecting it creates the file only if no one else
+    /// did in the meantime.
+    ///
+    /// - Parameter path: The file's path from the repository root.
+    /// - Returns: The content and the version it belongs to.
+    /// - Throws: ``GitHubWorkspaceError/notAFile(_:)`` for a directory,
+    ///   ``GitHubWorkspaceError/invalidPath(_:)``, `CancellationError`,
+    ///   `GitHubError`, or the transport's error.
+    public func observe(_ path: String) async throws -> WorkspaceFile {
+        let path = try WorkspacePath.normalize(path)
+        while true {
+            let version = currentVersion(of: path)
+            let content: Data?
+            do {
+                content = try await contents(of: path)
+            } catch GitHubWorkspaceError.notFound {
+                content = nil
+            }
+            try Task.checkCancellation()
+            // An edit while the content loaded: read again.
+            if version == currentVersion(of: path) {
+                return WorkspaceFile(path: path, content: content, version: version)
+            }
+        }
+    }
+
+    /// Sets a file's content if it's still at the expected version.
+    ///
+    /// The version is checked after the last suspension, right before the
+    /// changeset changes, so an older save can't replace a newer one.
+    ///
+    /// - Parameters:
+    ///   - content: The new content.
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the content is based on.
+    /// - Returns: The file's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   `CancellationError`, and the errors of ``write(_:to:)``. Nothing
+    ///   changes then.
+    @discardableResult
+    public func write(
+        _ content: Data, to path: String, expecting version: WorkspaceFileVersion
+    ) async throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try check(version, for: path)
+        let base = try await currentBaseFile(at: path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
+        return currentVersion(of: path)
+    }
+
+    /// Deletes a file if it's still at the expected version.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the deletion is based on.
+    /// - Returns: The path's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   `CancellationError`, and the errors of ``delete(_:)``. Nothing
+    ///   changes then.
+    @discardableResult
+    public func delete(_ path: String, expecting version: WorkspaceFileVersion) async throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try check(version, for: path)
+        let base = try await currentBaseFile(at: path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        if base == nil, changeset[path] == nil {
+            throw GitHubWorkspaceError.notFound(path)
+        }
+        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        advance(path)
+        return currentVersion(of: path)
+    }
+
+    /// Drops the unpublished change to a file if it's still at the expected
+    /// version.
+    ///
+    /// Without a change, nothing happens and the version stays the same.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - version: The version the discard is based on.
+    /// - Returns: The path's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed since
+    ///   `version` or `version` is from another workspace or path,
+    ///   ``GitHubWorkspaceError/invalidPath(_:)``, or `CancellationError`.
+    ///   Nothing changes then.
+    @discardableResult
+    public func discardChanges(to path: String, expecting version: WorkspaceFileVersion) throws -> WorkspaceFileVersion {
+        let path = try WorkspacePath.normalize(path)
+        try Task.checkCancellation()
+        try check(version, for: path)
+        if changeset[path] != nil {
+            changeset.discard(path)
+            advance(path)
+        }
+        return currentVersion(of: path)
     }
 
     // MARK: - Publishing
@@ -245,8 +379,15 @@ public actor GitHubWorkspace {
     /// than the base commit. If someone changed one of the same files in the
     /// meantime, nothing is published.
     ///
-    /// After publishing, the workspace is on the target branch at the new
-    /// commit, without changes.
+    /// The commit contains the changes as they were when publishing started.
+    /// Edits made while it runs stay in the changeset, based on the new
+    /// commit; changes that were published and not edited since are removed.
+    /// Afterwards the workspace is on the target branch at the new commit.
+    /// Calls wait for each other, so one publish never includes what another
+    /// is still uploading.
+    ///
+    /// Cancelling before the branch moves throws `CancellationError` and
+    /// keeps the changes. Once the branch moved, publishing finishes.
     ///
     /// - Parameters:
     ///   - message: The commit message.
@@ -255,12 +396,21 @@ public actor GitHubWorkspace {
     /// - Throws: ``GitHubWorkspaceError/nothingToPublish``,
     ///   ``GitHubWorkspaceError/conflict(paths:)`` with the files changed on
     ///   both sides, ``GitHubWorkspaceError/branchKeepsMoving`` if the branch
-    ///   moved during three attempts, `GitHubError`, or the transport's error.
+    ///   moved during three attempts, ``PullRequestFailure`` if the commit is
+    ///   on its new branch but the pull request couldn't be opened,
+    ///   `CancellationError`, `GitHubError`, or the transport's error.
     public func publish(message: String, to target: PublishTarget = .currentBranch) async throws -> PublishResult {
+        await beginPublishing()
+        defer { endPublishing() }
+        try Task.checkCancellation()
+
         guard !changeset.isEmpty else { throw GitHubWorkspaceError.nothingToPublish }
         let owner = location.owner
         let repository = location.repository
+        let branch = location.branch
+        let baseCommitSHA = changeset.baseCommitSHA
         let pending = changeset.paths.compactMap { changeset[$0] }
+        let generations = Dictionary(uniqueKeysWithValues: pending.map { ($0.path, currentVersion(of: $0.path).generation) })
 
         // Upload the content once; the blobs stay valid across attempts.
         var blobs: [String: String] = [:]
@@ -271,10 +421,11 @@ public actor GitHubWorkspace {
         }
 
         for _ in 0..<3 {
-            let head = try await client.branchReference(owner: owner, repository: repository, branch: location.branch).objectSHA
+            let head = try await client.branchReference(owner: owner, repository: repository, branch: branch).objectSHA
             let headCommit = try await client.commit(owner: owner, repository: repository, sha: head)
 
             var changes: [GitHubTreeChange] = []
+            var published: [String: GitHubTree.Entry?] = [:]
             var conflicts: [String] = []
             for change in pending {
                 let current = try await entry(at: change.path, under: headCommit.treeSHA)
@@ -287,10 +438,12 @@ public actor GitHubWorkspace {
                 case .write:
                     let mode = current?.mode ?? change.baseMode ?? "100644"
                     changes.append(.write(change.path, blobSHA: blobs[change.path]!, mode: mode))
+                    published[change.path] = GitHubTree.Entry(path: change.path, mode: mode, kind: .blob, sha: blobs[change.path]!)
                 case .delete:
                     if current != nil {
                         changes.append(.delete(change.path))
                     }
+                    published[change.path] = .some(nil)
                 }
             }
             guard conflicts.isEmpty else { throw GitHubWorkspaceError.conflict(paths: conflicts) }
@@ -301,34 +454,43 @@ public actor GitHubWorkspace {
             let commit = try await client.createCommit(
                 owner: owner, repository: repository, message: message, treeSHA: tree, parentSHAs: [head]
             )
+            // The last moment to stop: after this, the branch moves.
+            try Task.checkCancellation()
+            let publication = Publication(
+                commit: commit, generations: generations, published: published,
+                remoteMoved: head != baseCommitSHA
+            )
 
             switch target {
             case .currentBranch:
                 do {
                     _ = try await client.updateBranch(
-                        owner: owner, repository: repository, branch: location.branch, commitSHA: commit.sha
+                        owner: owner, repository: repository, branch: branch, commitSHA: commit.sha
                     )
                 } catch GitHubError.validationFailed, GitHubError.conflict {
                     // The branch moved after we read it; try again on its new state.
                     continue
                 }
-                finish(at: commit, branch: location.branch)
-                return PublishResult(commitSHA: commit.sha, branch: location.branch, pullRequest: nil)
+                acknowledge(publication, branch: branch)
+                return PublishResult(commitSHA: commit.sha, branch: branch, pullRequest: nil)
 
             case .newBranch(let name, let pullRequest):
-                let baseBranch = location.branch
                 _ = try await client.createBranch(owner: owner, repository: repository, branch: name, commitSHA: commit.sha)
-                finish(at: commit, branch: name)
-                var opened: GitHubPullRequest?
+                acknowledge(publication, branch: name)
+                var result = PublishResult(commitSHA: commit.sha, branch: name, pullRequest: nil)
                 if let pullRequest {
-                    opened = try await client.createPullRequest(
-                        owner: owner, repository: repository,
-                        title: pullRequest.title ?? Self.firstLine(of: message),
-                        head: name, base: baseBranch,
-                        body: pullRequest.body, isDraft: pullRequest.isDraft
-                    )
+                    do {
+                        result.pullRequest = try await client.createPullRequest(
+                            owner: owner, repository: repository,
+                            title: pullRequest.title ?? Self.firstLine(of: message),
+                            head: name, base: branch,
+                            body: pullRequest.body, isDraft: pullRequest.isDraft
+                        )
+                    } catch {
+                        throw PullRequestFailure(published: result, baseBranch: branch, error: error)
+                    }
                 }
-                return PublishResult(commitSHA: commit.sha, branch: name, pullRequest: opened)
+                return result
             }
         }
         throw GitHubWorkspaceError.branchKeepsMoving
@@ -336,10 +498,99 @@ public actor GitHubWorkspace {
 
     // MARK: - Internals
 
-    private func finish(at commit: GitHubCommit, branch: String) {
+    /// What a successful publish committed.
+    private struct Publication {
+        var commit: GitHubCommit
+        /// The generation of each published path when publishing started.
+        var generations: [String: UInt64]
+        /// Each published path's entry in the commit; `nil` if deleted.
+        var published: [String: GitHubTree.Entry?]
+        /// Whether the commit builds on others' commits, so files not
+        /// published may read differently now.
+        var remoteMoved: Bool
+    }
+
+    /// Moves to the published commit, keeping edits made while publishing.
+    private func acknowledge(_ publication: Publication, branch: String) {
         var location = changeset.location
         location.branch = branch
-        changeset = Changeset(location: location, baseCommitSHA: commit.sha, baseTreeSHA: commit.treeSHA)
+        var next = Changeset(
+            location: location, baseCommitSHA: publication.commit.sha, baseTreeSHA: publication.commit.treeSHA
+        )
+        for path in changeset.paths {
+            guard var change = changeset[path] else { continue }
+            if let generation = publication.generations[path], let committed = publication.published[path] {
+                // Published as it is now: nothing left to do.
+                if currentVersion(of: path).generation == generation { continue }
+                // Edited while publishing: now based on what was published.
+                change.baseBlobSHA = committed?.sha
+                change.baseMode = committed?.mode ?? change.baseMode
+            }
+            // Other paths keep their base: if someone else changed the file on
+            // the branch, the next publish reports the conflict.
+            next.record(change)
+        }
+        changeset = next
+        if publication.remoteMoved {
+            advanceBase()
+        } else {
+            advance(Array(publication.generations.keys))
+        }
+    }
+
+    private var isPublishing = false
+    private var publishWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func beginPublishing() async {
+        if isPublishing {
+            await withCheckedContinuation { publishWaiters.append($0) }
+        } else {
+            isPublishing = true
+        }
+    }
+
+    private func endPublishing() {
+        if publishWaiters.isEmpty {
+            isPublishing = false
+        } else {
+            // The next caller takes over without releasing in between.
+            publishWaiters.removeFirst().resume()
+        }
+    }
+
+    // MARK: - Versions
+
+    private func currentVersion(of path: String) -> WorkspaceFileVersion {
+        WorkspaceFileVersion(
+            workspace: identity, path: path, generation: max(baseGeneration, pathGenerations[path] ?? 0)
+        )
+    }
+
+    private func check(_ version: WorkspaceFileVersion, for path: String) throws {
+        let current = currentVersion(of: path)
+        guard version == current else {
+            throw WorkspaceVersionConflict(path: path, expected: version, current: current)
+        }
+    }
+
+    /// Gives paths a new generation after a local change.
+    private func advance(_ paths: String...) {
+        advance(paths)
+    }
+
+    private func advance(_ paths: [String]) {
+        guard !paths.isEmpty else { return }
+        generation += 1
+        for path in paths {
+            pathGenerations[path] = generation
+        }
+    }
+
+    /// Gives every path a new generation after the base commit changed.
+    private func advanceBase() {
+        generation += 1
+        baseGeneration = generation
+        pathGenerations = [:]
     }
 
     private static func firstLine(of message: String) -> String {
@@ -363,6 +614,16 @@ public actor GitHubWorkspace {
         guard let entry = try await entry(at: path, under: changeset.baseTreeSHA) else { return nil }
         guard entry.kind == .blob else { throw GitHubWorkspaceError.notAFile(path) }
         return entry
+    }
+
+    /// The file at a path in the base commit, looked up again if the base
+    /// changed while loading, so the result belongs to the current base.
+    private func currentBaseFile(at path: String) async throws -> GitHubTree.Entry? {
+        while true {
+            let tree = changeset.baseTreeSHA
+            let base = try await baseFile(at: path)
+            if tree == changeset.baseTreeSHA { return base }
+        }
     }
 
     private func loadTree(_ sha: String) async throws -> GitHubTree {
@@ -421,6 +682,33 @@ public struct PullRequestOptions: Hashable, Sendable {
         self.title = title
         self.body = body
         self.isDraft = isDraft
+    }
+}
+
+/// The commit is on its new branch, but the pull request couldn't be opened.
+///
+/// The workspace is already on the new branch at the commit, without the
+/// published changes. Open the pull request yourself, for example with
+/// `GitHubClient.createPullRequest`; publishing again would make another
+/// commit.
+public struct PullRequestFailure: Error, Sendable {
+    /// What was published, without a pull request.
+    public var published: PublishResult
+    /// The branch the pull request was meant to merge into.
+    public var baseBranch: String
+    /// Why the pull request couldn't be opened.
+    public var error: any Error
+
+    /// Creates a failure.
+    ///
+    /// - Parameters:
+    ///   - published: What was published.
+    ///   - baseBranch: The branch the pull request was meant to merge into.
+    ///   - error: Why the pull request couldn't be opened.
+    public init(published: PublishResult, baseBranch: String, error: any Error) {
+        self.published = published
+        self.baseBranch = baseBranch
+        self.error = error
     }
 }
 
@@ -502,6 +790,75 @@ public struct WorkspaceEntry: Hashable, Sendable, Identifiable {
         self.kind = kind
         self.status = status
         self.size = size
+    }
+}
+
+/// A file's version in one ``GitHubWorkspace``.
+///
+/// Every local change to the path, including writes, deletions, moves and
+/// discards, and every change of the base commit, such as publishing, gives
+/// it a new version. Versions never repeat, so writing the same content back
+/// doesn't bring an old version back.
+///
+/// A version belongs to the workspace instance that made it. It isn't
+/// `Codable`: a workspace reopened from a saved ``Changeset`` starts new
+/// versions, and versions from before are stale there.
+public struct WorkspaceFileVersion: Hashable, Sendable, CustomStringConvertible {
+    let workspace: UUID
+    /// The file's path from the repository root.
+    public let path: String
+    let generation: UInt64
+
+    public var description: String {
+        "\(path)@\(generation)"
+    }
+}
+
+/// A file's content together with its version.
+public struct WorkspaceFile: Hashable, Sendable {
+    /// The path from the repository root.
+    public var path: String
+    /// The content with the unpublished changes, or `nil` if there's no such
+    /// file or it's deleted.
+    public var content: Data?
+    /// The version the content belongs to.
+    public var version: WorkspaceFileVersion
+
+    /// Creates a file.
+    ///
+    /// - Parameters:
+    ///   - path: The path from the repository root.
+    ///   - content: The content, or `nil` for no file.
+    ///   - version: The version the content belongs to.
+    public init(path: String, content: Data?, version: WorkspaceFileVersion) {
+        self.path = path
+        self.content = content
+        self.version = version
+    }
+}
+
+/// A conditional edit found the file changed since the expected version.
+///
+/// Nothing changed. Read the file again with
+/// ``GitHubWorkspace/observe(_:)`` to decide what to do.
+public struct WorkspaceVersionConflict: Error, Hashable, Sendable {
+    /// The file's path from the repository root.
+    public var path: String
+    /// The version the edit expected.
+    public var expected: WorkspaceFileVersion
+    /// The file's version now.
+    public var current: WorkspaceFileVersion
+
+    /// Creates a conflict.
+    ///
+    /// - Parameters:
+    ///   - path: The file's path from the repository root.
+    ///   - expected: The version the edit expected.
+    ///   - current: The file's version now.
+    public init(path: String, expected: WorkspaceFileVersion, current: WorkspaceFileVersion) {
+        self.path = path
+        self.expected = expected
+        self.current = current
     }
 }
 

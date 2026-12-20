@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Conditional local edits** (#5). `GitHubWorkspace.observe(_:)` reads a
+  file with its `WorkspaceFileVersion`; `write(_:to:expecting:)`,
+  `delete(_:expecting:)` and `discardChanges(to:expecting:)` apply only if
+  the file is still at that version and otherwise throw
+  `WorkspaceVersionConflict`, keeping the newer edit. `version(of:)` returns
+  a version without reading. The existing unconditional API is unchanged and
+  also gives paths new versions.
+- **Publishing keeps edits made while it runs** (#6). A publish commits
+  the changes as they were when it started and removes only those that
+  weren't edited since. Later edits stay pending, based on the published
+  commit; files someone else changed on the branch meanwhile surface as a
+  conflict on the next publish. Concurrent `publish` calls run one after
+  another. Cancellation before the branch moves keeps everything. A pull
+  request that fails after the branch was created throws
+  `PullRequestFailure` with the published commit.
+- Writes and deletions look up the file's base again if the base commit
+  changed while they waited.
+- `GitHubAPI`: a request cancelled while decoding throws `CancellationError`
+  instead of `GitHubError.invalidResponse`.
+
 ## 0.1.0
 
 First release.

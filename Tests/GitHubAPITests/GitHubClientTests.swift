@@ -25,6 +25,18 @@ struct GitHubClientTests {
         #expect(request.body == nil)
     }
 
+    @Test("Reports cancellation as cancellation, not as an invalid response")
+    func cancelledDecoding() async throws {
+        let transport = MockTransport([.json(Fixtures.user)])
+        let client = GitHubClient(token: GitHubToken("secret"), transport: transport)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await client.authenticatedUser()
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+
     @Test("Sends no Authorization header without a token")
     func anonymous() async throws {
         let transport = MockTransport([.json(Fixtures.repository())])
