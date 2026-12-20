@@ -7,6 +7,9 @@ import GitHubAPI
 actor ControlledTransport: HTTPTransport {
     let github: FakeGitHub
     private var holds: [(method: HTTPMethod, fragment: String, hold: Hold)] = []
+    private var failures: [(method: HTTPMethod, fragment: String)] = []
+
+    struct Failure: Error {}
 
     init(_ github: FakeGitHub) {
         self.github = github
@@ -19,7 +22,17 @@ actor ControlledTransport: HTTPTransport {
         return hold
     }
 
+    /// Fails the next request whose path contains `fragment`, without
+    /// sending it.
+    func fail(_ method: HTTPMethod, containing fragment: String) {
+        failures.append((method, fragment))
+    }
+
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        if let index = failures.firstIndex(where: { request.method == $0.method && request.url.path.contains($0.fragment) }) {
+            failures.remove(at: index)
+            throw Failure()
+        }
         if let index = holds.firstIndex(where: { request.method == $0.method && request.url.path.contains($0.fragment) }) {
             let hold = holds.remove(at: index).hold
             await hold.arrive()

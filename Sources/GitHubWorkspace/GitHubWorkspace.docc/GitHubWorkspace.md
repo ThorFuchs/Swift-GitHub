@@ -50,7 +50,9 @@ nothing, so the newer edit stays.
   paths), ``GitHubWorkspace/discardChanges(to:)`` and
   ``GitHubWorkspace/discardAllChanges()``. Discarding a path without a change
   keeps its version.
-- Publishing changes the base commit and gives every path a new version.
+- Publishing gives the published paths new versions. If the commit builds
+  on others' commits, every path gets a new version, because files you
+  didn't change may read differently now.
 - Versions never repeat: writing the original content back doesn't revive
   an old version.
 - A missing file has a version too. Writing with it creates the file, unless
@@ -64,6 +66,29 @@ nothing, so the newer edit stays.
 Conditional edits only change the local changeset; they never send a commit
 or move a branch. When to save, what to show on a conflict and when to
 publish stay with the app.
+
+### Editing while publishing
+
+Publishing commits the changes as they were when it started. Edits made
+while it uploads stay in the changeset:
+
+- A file edited again stays pending, now based on the published blob and
+  mode, so the next publish commits the newer content once.
+- Edits to other files, deletions and moves stay as they are. If someone
+  else changed one of those files on the branch in the meantime, the next
+  publish reports a conflict instead of overwriting their change.
+- Discarding a file while it's being published doesn't undo the commit;
+  afterwards the file reads as published, with a new version.
+- A second `publish` waits for the first and then publishes what's left.
+- Cancelling before the branch moves throws `CancellationError` and keeps
+  everything. A failed upload keeps everything too.
+- When the commit is on a new branch but the pull request fails,
+  ``PullRequestFailure`` carries the published commit. The workspace is on
+  the new branch with only the remaining edits, so publishing again doesn't
+  repeat the commit.
+
+Save the changeset after publishing to keep the remaining edits; the
+library doesn't persist anything itself.
 
 ### Saving unpublished work
 
@@ -96,3 +121,4 @@ with ``GitHubWorkspace/init(client:changeset:)`` after
 - ``PublishTarget``
 - ``PullRequestOptions``
 - ``PublishResult``
+- ``PullRequestFailure``

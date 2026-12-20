@@ -228,14 +228,25 @@ struct ConditionalEditingTests {
             try await workspace.write(data("x"), to: "moved.txt", expecting: beforeDiscard)
         }
 
-        let guide = try await workspace.version(of: "docs/guide.md")
-        let untouched = try await workspace.version(of: "build.sh")
-        try await workspace.write(data("Mine\n"), to: "docs/guide.md", expecting: guide)
+        // Publishing makes the published paths stale. Files no one changed
+        // keep their versions while the branch didn't move elsewhere.
+        let guide = try await workspace.write(data("Mine\n"), to: "docs/guide.md", expecting: workspace.version(of: "docs/guide.md"))
+        var untouched = try await workspace.version(of: "build.sh")
         _ = try await workspace.publish(message: "Mine")
         #expect(await github.files(at: "main")["docs/guide.md"]?.text == "Mine\n")
-        // The base moved, so every observation is stale, even of untouched files.
         await #expect(throws: WorkspaceVersionConflict.self) {
-            try await workspace.write(data("x"), to: "build.sh", expecting: untouched)
+            try await workspace.discardChanges(to: "docs/guide.md", expecting: guide)
+        }
+        untouched = try await workspace.write(data("#!/bin/sh\n# 1\n"), to: "build.sh", expecting: untouched)
+        await workspace.discardAllChanges()
+
+        // After building on others' commits, every version is stale.
+        let stale = try await workspace.version(of: "build.sh")
+        try await workspace.write(data("Again\n"), to: "docs/guide.md")
+        await github.push(["README.md": "Theirs\n"])
+        _ = try await workspace.publish(message: "Again")
+        await #expect(throws: WorkspaceVersionConflict.self) {
+            try await workspace.write(data("x"), to: "build.sh", expecting: stale)
         }
     }
 

@@ -379,8 +379,15 @@ public actor GitHubWorkspace {
     /// than the base commit. If someone changed one of the same files in the
     /// meantime, nothing is published.
     ///
-    /// After publishing, the workspace is on the target branch at the new
-    /// commit, without changes.
+    /// The commit contains the changes as they were when publishing started.
+    /// Edits made while it runs stay in the changeset, based on the new
+    /// commit; changes that were published and not edited since are removed.
+    /// Afterwards the workspace is on the target branch at the new commit.
+    /// Calls wait for each other, so one publish never includes what another
+    /// is still uploading.
+    ///
+    /// Cancelling before the branch moves throws `CancellationError` and
+    /// keeps the changes. Once the branch moved, publishing finishes.
     ///
     /// - Parameters:
     ///   - message: The commit message.
@@ -389,12 +396,21 @@ public actor GitHubWorkspace {
     /// - Throws: ``GitHubWorkspaceError/nothingToPublish``,
     ///   ``GitHubWorkspaceError/conflict(paths:)`` with the files changed on
     ///   both sides, ``GitHubWorkspaceError/branchKeepsMoving`` if the branch
-    ///   moved during three attempts, `GitHubError`, or the transport's error.
+    ///   moved during three attempts, ``PullRequestFailure`` if the commit is
+    ///   on its new branch but the pull request couldn't be opened,
+    ///   `CancellationError`, `GitHubError`, or the transport's error.
     public func publish(message: String, to target: PublishTarget = .currentBranch) async throws -> PublishResult {
+        await beginPublishing()
+        defer { endPublishing() }
+        try Task.checkCancellation()
+
         guard !changeset.isEmpty else { throw GitHubWorkspaceError.nothingToPublish }
         let owner = location.owner
         let repository = location.repository
+        let branch = location.branch
+        let baseCommitSHA = changeset.baseCommitSHA
         let pending = changeset.paths.compactMap { changeset[$0] }
+        let generations = Dictionary(uniqueKeysWithValues: pending.map { ($0.path, currentVersion(of: $0.path).generation) })
 
         // Upload the content once; the blobs stay valid across attempts.
         var blobs: [String: String] = [:]
@@ -405,10 +421,11 @@ public actor GitHubWorkspace {
         }
 
         for _ in 0..<3 {
-            let head = try await client.branchReference(owner: owner, repository: repository, branch: location.branch).objectSHA
+            let head = try await client.branchReference(owner: owner, repository: repository, branch: branch).objectSHA
             let headCommit = try await client.commit(owner: owner, repository: repository, sha: head)
 
             var changes: [GitHubTreeChange] = []
+            var published: [String: GitHubTree.Entry?] = [:]
             var conflicts: [String] = []
             for change in pending {
                 let current = try await entry(at: change.path, under: headCommit.treeSHA)
@@ -421,10 +438,12 @@ public actor GitHubWorkspace {
                 case .write:
                     let mode = current?.mode ?? change.baseMode ?? "100644"
                     changes.append(.write(change.path, blobSHA: blobs[change.path]!, mode: mode))
+                    published[change.path] = GitHubTree.Entry(path: change.path, mode: mode, kind: .blob, sha: blobs[change.path]!)
                 case .delete:
                     if current != nil {
                         changes.append(.delete(change.path))
                     }
+                    published[change.path] = .some(nil)
                 }
             }
             guard conflicts.isEmpty else { throw GitHubWorkspaceError.conflict(paths: conflicts) }
@@ -435,34 +454,43 @@ public actor GitHubWorkspace {
             let commit = try await client.createCommit(
                 owner: owner, repository: repository, message: message, treeSHA: tree, parentSHAs: [head]
             )
+            // The last moment to stop: after this, the branch moves.
+            try Task.checkCancellation()
+            let publication = Publication(
+                commit: commit, generations: generations, published: published,
+                remoteMoved: head != baseCommitSHA
+            )
 
             switch target {
             case .currentBranch:
                 do {
                     _ = try await client.updateBranch(
-                        owner: owner, repository: repository, branch: location.branch, commitSHA: commit.sha
+                        owner: owner, repository: repository, branch: branch, commitSHA: commit.sha
                     )
                 } catch GitHubError.validationFailed, GitHubError.conflict {
                     // The branch moved after we read it; try again on its new state.
                     continue
                 }
-                finish(at: commit, branch: location.branch)
-                return PublishResult(commitSHA: commit.sha, branch: location.branch, pullRequest: nil)
+                acknowledge(publication, branch: branch)
+                return PublishResult(commitSHA: commit.sha, branch: branch, pullRequest: nil)
 
             case .newBranch(let name, let pullRequest):
-                let baseBranch = location.branch
                 _ = try await client.createBranch(owner: owner, repository: repository, branch: name, commitSHA: commit.sha)
-                finish(at: commit, branch: name)
-                var opened: GitHubPullRequest?
+                acknowledge(publication, branch: name)
+                var result = PublishResult(commitSHA: commit.sha, branch: name, pullRequest: nil)
                 if let pullRequest {
-                    opened = try await client.createPullRequest(
-                        owner: owner, repository: repository,
-                        title: pullRequest.title ?? Self.firstLine(of: message),
-                        head: name, base: baseBranch,
-                        body: pullRequest.body, isDraft: pullRequest.isDraft
-                    )
+                    do {
+                        result.pullRequest = try await client.createPullRequest(
+                            owner: owner, repository: repository,
+                            title: pullRequest.title ?? Self.firstLine(of: message),
+                            head: name, base: branch,
+                            body: pullRequest.body, isDraft: pullRequest.isDraft
+                        )
+                    } catch {
+                        throw PullRequestFailure(published: result, baseBranch: branch, error: error)
+                    }
                 }
-                return PublishResult(commitSHA: commit.sha, branch: name, pullRequest: opened)
+                return result
             }
         }
         throw GitHubWorkspaceError.branchKeepsMoving
@@ -470,11 +498,64 @@ public actor GitHubWorkspace {
 
     // MARK: - Internals
 
-    private func finish(at commit: GitHubCommit, branch: String) {
+    /// What a successful publish committed.
+    private struct Publication {
+        var commit: GitHubCommit
+        /// The generation of each published path when publishing started.
+        var generations: [String: UInt64]
+        /// Each published path's entry in the commit; `nil` if deleted.
+        var published: [String: GitHubTree.Entry?]
+        /// Whether the commit builds on others' commits, so files not
+        /// published may read differently now.
+        var remoteMoved: Bool
+    }
+
+    /// Moves to the published commit, keeping edits made while publishing.
+    private func acknowledge(_ publication: Publication, branch: String) {
         var location = changeset.location
         location.branch = branch
-        changeset = Changeset(location: location, baseCommitSHA: commit.sha, baseTreeSHA: commit.treeSHA)
-        advanceBase()
+        var next = Changeset(
+            location: location, baseCommitSHA: publication.commit.sha, baseTreeSHA: publication.commit.treeSHA
+        )
+        for path in changeset.paths {
+            guard var change = changeset[path] else { continue }
+            if let generation = publication.generations[path], let committed = publication.published[path] {
+                // Published as it is now: nothing left to do.
+                if currentVersion(of: path).generation == generation { continue }
+                // Edited while publishing: now based on what was published.
+                change.baseBlobSHA = committed?.sha
+                change.baseMode = committed?.mode ?? change.baseMode
+            }
+            // Other paths keep their base: if someone else changed the file on
+            // the branch, the next publish reports the conflict.
+            next.record(change)
+        }
+        changeset = next
+        if publication.remoteMoved {
+            advanceBase()
+        } else {
+            advance(Array(publication.generations.keys))
+        }
+    }
+
+    private var isPublishing = false
+    private var publishWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func beginPublishing() async {
+        if isPublishing {
+            await withCheckedContinuation { publishWaiters.append($0) }
+        } else {
+            isPublishing = true
+        }
+    }
+
+    private func endPublishing() {
+        if publishWaiters.isEmpty {
+            isPublishing = false
+        } else {
+            // The next caller takes over without releasing in between.
+            publishWaiters.removeFirst().resume()
+        }
     }
 
     // MARK: - Versions
@@ -601,6 +682,33 @@ public struct PullRequestOptions: Hashable, Sendable {
         self.title = title
         self.body = body
         self.isDraft = isDraft
+    }
+}
+
+/// The commit is on its new branch, but the pull request couldn't be opened.
+///
+/// The workspace is already on the new branch at the commit, without the
+/// published changes. Open the pull request yourself, for example with
+/// `GitHubClient.createPullRequest`; publishing again would make another
+/// commit.
+public struct PullRequestFailure: Error, Sendable {
+    /// What was published, without a pull request.
+    public var published: PublishResult
+    /// The branch the pull request was meant to merge into.
+    public var baseBranch: String
+    /// Why the pull request couldn't be opened.
+    public var error: any Error
+
+    /// Creates a failure.
+    ///
+    /// - Parameters:
+    ///   - published: What was published.
+    ///   - baseBranch: The branch the pull request was meant to merge into.
+    ///   - error: Why the pull request couldn't be opened.
+    public init(published: PublishResult, baseBranch: String, error: any Error) {
+        self.published = published
+        self.baseBranch = baseBranch
+        self.error = error
     }
 }
 

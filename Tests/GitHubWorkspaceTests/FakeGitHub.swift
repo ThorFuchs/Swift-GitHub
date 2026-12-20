@@ -83,6 +83,18 @@ actor FakeGitHub: HTTPTransport {
         return result
     }
 
+    /// The tree item at a path of a branch's commit.
+    func item(_ path: String, at branch: String) -> Item? {
+        var tree = commits[refs[branch]!]!.tree
+        let components = path.split(separator: "/").map(String.init)
+        for (index, name) in components.enumerated() {
+            guard let item = trees[tree]?[name] else { return nil }
+            if index == components.count - 1 { return item }
+            tree = item.sha
+        }
+        return nil
+    }
+
     func count(_ method: HTTPMethod, containing fragment: String) -> Int {
         requests.filter { $0.method == method && $0.url.path.contains(fragment) }.count
     }
