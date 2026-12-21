@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.2.0
+
+Protects newer local drafts.
+
 - **Conditional local edits** (#5). `GitHubWorkspace.observe(_:)` reads a
   file with its `WorkspaceFileVersion`; `write(_:to:expecting:)`,
   `delete(_:expecting:)` and `discardChanges(to:expecting:)` apply only if
