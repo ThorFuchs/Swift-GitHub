@@ -4,7 +4,7 @@ Edit GitHub repositories from Swift through the REST API, without Git or a
 local clone. Built for [CodeDocs](https://github.com/ThorFuchs/CodeDocs), usable
 by any app on macOS, iOS and Linux.
 
-> Version 0.1. The API may change between minor versions until 1.0.
+> Version 0.2. The API may change between minor versions until 1.0.
 
 ## Products
 
@@ -49,6 +49,11 @@ Nothing reaches GitHub before `publish`. If the branch moved in the
 meantime, the commit is built on its new state; only if someone changed one
 of the same files does `publish` throw `GitHubWorkspaceError.conflict(paths:)`
 and keep the changes. File modes, such as executables, are kept.
+
+An autosave can hold content older than the workspace's. Read with
+`observe(_:)` and save with `write(_:to:expecting:)`: a stale save throws
+`WorkspaceVersionConflict` instead of replacing the newer edit. Edits made
+while `publish` runs stay pending for the next publish.
 
 `fileData` reads files of any size up to 100 MB: GitHub's contents endpoint
 includes content only up to 1 MB, so larger files are read through their blob.
@@ -113,13 +118,13 @@ Swift 6.4. macOS 15, iOS 18 or Linux. JSON is read and written with
 [Swift-JSON](https://github.com/ThorFuchs/Swift-JSON) 1.12 or later.
 
 ```swift
-.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.1.0")
+.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.2.0")
 ```
 
 Then depend on `.product(name: "GitHubAPI", package: "Swift-GitHub")` and,
 for editing branches, `.product(name: "GitHubWorkspace", package: "Swift-GitHub")`.
 Before 1.0, minor versions may change the API; use
-`.upToNextMinor(from: "0.1.0")` to stay on compatible releases.
+`.upToNextMinor(from: "0.2.0")` to stay on compatible releases.
 
 ## Development
 
