@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.2.1
+
+- Accepts Swift-JSON 2 as well as Swift-JSON 1, from 1.12.0. The newest releases of the platform
+  packages can now be used in one app with Swift-GitHub.
+- A cancelled request throws `CancellationError` with both versions of Swift-JSON. Swift-JSON 2 reports
+  it with an error of its own.
+
 ## 0.2.0
 
 Protects newer local drafts.

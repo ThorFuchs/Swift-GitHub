@@ -7,9 +7,10 @@ enum GitHubJSON {
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         do {
             return try JSONParser().decode(type, from: data)
-        } catch let error as CancellationError {
+        } catch where JSONDiagnostic(error).kind == .cancellation {
             // Swift-JSON stops parsing in a cancelled task; that's not a bad response.
-            throw error
+            // Version 1 throws CancellationError, version 2 a JSONFailure.
+            throw CancellationError()
         } catch {
             throw GitHubError.invalidResponse("\(T.self): \(error)")
         }
