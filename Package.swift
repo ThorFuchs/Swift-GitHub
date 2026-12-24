@@ -10,7 +10,7 @@ let package = Package(
         .library(name: "GitHubWorkspace", targets: ["GitHubWorkspace"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/ThorFuchs/Swift-JSON.git", from: "1.12.0"),
+        .package(url: "https://github.com/ThorFuchs/Swift-JSON.git", "1.12.0"..<"3.0.0"),
     ],
     targets: [
         .target(
