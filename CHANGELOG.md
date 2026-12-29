@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- **Issues** (#11). `issues(owner:repository:state:milestone:perPage:)` lists
+  them, `issue(owner:repository:number:)` returns one, `createIssue` and
+  `updateIssue` change them. `GitHubIssue.isPullRequest` marks the pull
+  requests that GitHub lists among issues. A `GitHubIssueUpdate` sends only
+  the fields it sets; `.clear` removes a milestone or text with JSON `null`.
+- **Milestones** (#12). `milestones(owner:repository:state:perPage:)`,
+  `milestone(owner:repository:number:)`, `createMilestone` and
+  `updateMilestone` with `GitHubMilestone` and `GitHubMilestoneUpdate`. Due
+  dates are sent in UTC. Issues and milestones share
+  `GitHubMilestoneReference`.
+- **Commits on a reviewed state** (#13).
+  `commitFiles(owner:repository:branch:expectedHeadSHA:message:changes:)`
+  commits only if the branch still points to the expected commit, checked by
+  GitHub in the same operation. `GitHubCommitError` tells a moved branch, a
+  refusal and an unknown outcome apart; cancellation passes unchanged.
+  `GitHubWorkspace.publish` is
+  unchanged.
+- A request whose task is cancelled before its body is encoded throws
+  `CancellationError` with Swift-JSON 2 too, instead of Swift-JSON's error.
+
 ## 0.2.1
 
 - Accepts Swift-JSON 2 as well as Swift-JSON 1, from 1.12.0. The newest releases of the platform

@@ -17,12 +17,21 @@ enum GitHubJSON {
     }
 
     static func encode<T: Encodable>(_ value: T) throws -> Data {
-        try JSONWriter().encode(value)
+        do {
+            return try JSONWriter().encode(value)
+        } catch where JSONDiagnostic(error).kind == .cancellation {
+            throw CancellationError()
+        }
     }
 }
 
 /// GitHub timestamps, such as `2026-12-13T16:53:34Z`.
 enum GitHubDate {
+    /// Formats a date in UTC with whole seconds.
+    static func format(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle())
+    }
+
     static func parse(_ text: String) -> Date? {
         if let date = try? Date.ISO8601FormatStyle().parse(text) {
             return date
@@ -52,6 +61,14 @@ extension KeyedDecodingContainer {
         guard let text = try decodeIfPresent(String.self, forKey: key) else { return nil }
         guard let date = GitHubDate.parse(text) else {
             throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Invalid timestamp")
+        }
+        return date
+    }
+
+    /// Decodes a GitHub timestamp that must be present.
+    func decodeDate(forKey key: Key) throws -> Date {
+        guard let date = try decodeDateIfPresent(forKey: key) else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Missing timestamp")
         }
         return date
     }

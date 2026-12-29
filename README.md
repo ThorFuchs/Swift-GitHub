@@ -10,7 +10,7 @@ by any app on macOS, iOS and Linux.
 
 | Product | Contents |
 | --- | --- |
-| `GitHubAPI` | REST client, device flow sign-in, errors, rate limits, pages; accounts, repositories, branches, contents, Git data (references, commits, trees, blobs) and pull requests |
+| `GitHubAPI` | REST client, device flow sign-in, errors, rate limits, pages; accounts, repositories, branches, contents, Git data (references, commits, trees, blobs), pull requests, issues, milestones and commits on an expected branch state |
 | `GitHubWorkspace` | Edit a branch without a clone: browse it, collect changes as unpublished edits, publish them as one commit or as a new branch with a pull request |
 
 ## Usage
@@ -57,6 +57,42 @@ while `publish` runs stay pending for the next publish.
 
 `fileData` reads files of any size up to 100 MB: GitHub's contents endpoint
 includes content only up to 1 MB, so larger files are read through their blob.
+
+### Issues and milestones
+
+```swift
+let milestones = try await client.allItems(
+    from: client.milestones(owner: me.login, repository: "notes", state: .open)
+)
+let issue = try await client.createIssue(owner: me.login, repository: "notes", title: "Add an index")
+if let milestone = milestones.first {
+    _ = try await client.updateIssue(
+        owner: me.login, repository: "notes", number: issue.number,
+        GitHubIssueUpdate(milestone: .set(milestone.number))
+    )
+}
+```
+
+Updates send only the fields you set. Lists contain pull requests too; check
+`isPullRequest`. The client never repeats a create on its own.
+[Examples/IssueReader](Examples/IssueReader) reads all pages of a public
+repository.
+
+### Committing on a reviewed state
+
+`publish` accepts changes by others to unrelated files. If your change is only
+valid on the exact commit you reviewed, use `commitFiles`:
+
+```swift
+let commit = try await client.commitFiles(
+    owner: me.login, repository: "notes", branch: "main",
+    expectedHeadSHA: reviewedSHA, message: "Update the report",
+    changes: [.write(path: "report.md", content: report), .delete(path: "draft.md")]
+)
+```
+
+If the branch moved, it throws `GitHubCommitError.staleHead` and commits
+nothing. After `outcomeUnknown` or a cancellation, read the branch first: the commit may exist.
 
 ### Signing in
 

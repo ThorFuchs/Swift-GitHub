@@ -56,6 +56,19 @@ the token in descriptions or logs.
 - ``GitHubRepository``
 - ``GitHubBranch``
 
+### Issues and milestones
+
+- <doc:IssuesAndMilestones>
+- ``GitHubIssue``
+- ``GitHubMilestone``
+- ``GitHubMilestoneReference``
+- ``GitHubItemState``
+- ``GitHubStateFilter``
+- ``GitHubMilestoneFilter``
+- ``GitHubIssueUpdate``
+- ``GitHubMilestoneUpdate``
+- ``GitHubFieldUpdate``
+
 ### Files and Git data
 
 - ``GitHubContents``
@@ -63,6 +76,13 @@ the token in descriptions or logs.
 - ``GitHubFile``
 - ``GitHubTree``
 - ``GitHubBlob``
+
+### Conditional commits
+
+- <doc:ConditionalCommits>
+- ``GitHubFileChange``
+- ``GitHubBranchCommit``
+- ``GitHubCommitError``
 
 ### Transport
 
