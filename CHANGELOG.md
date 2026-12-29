@@ -19,6 +19,12 @@
   refusal and an unknown outcome apart; cancellation passes unchanged.
   `GitHubWorkspace.publish` is
   unchanged.
+- **Fixed: editing a file again could hide a conflict.** If someone else
+  changed a file on the branch while you edited it during a publish, a later
+  write or deletion of that file took their version as its base. The next
+  `GitHubWorkspace.publish` then replaced their change without a conflict.
+  A pending change now keeps its base until it's published or discarded. A
+  moved executable also stays executable when it's edited again.
 - A request whose task is cancelled before its body is encoded throws
   `CancellationError` with Swift-JSON 2 too, instead of Swift-JSON's error.
 
