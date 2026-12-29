@@ -172,13 +172,13 @@ Swift 6.4. macOS 15, iOS 18 or Linux. JSON is read and written with
 [Swift-JSON](https://github.com/ThorFuchs/Swift-JSON) 1.12 or later, or 2.x.
 
 ```swift
-.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.2.1")
+.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.3.0")
 ```
 
 Then depend on `.product(name: "GitHubAPI", package: "Swift-GitHub")` and,
 for editing branches, `.product(name: "GitHubWorkspace", package: "Swift-GitHub")`.
 Before 1.0, minor versions may change the API. An app that wants to choose the
-moment itself can use `.upToNextMinor(from: "0.2.1")`; a package should accept
+moment itself can use `.upToNextMinor(from: "0.3.0")`; a package should accept
 every version below 1.0.0, so it fits into one graph with the others.
 
 ## Development
