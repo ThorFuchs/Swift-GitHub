@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - **Issues** (#11). `issues(owner:repository:state:milestone:perPage:)` lists
   them, `issue(owner:repository:number:)` returns one, `createIssue` and
