@@ -4,7 +4,7 @@ Edit GitHub repositories from Swift through the REST API, without Git or a
 local clone. Built for CodeDocs, usable
 by any app on macOS, iOS and Linux.
 
-> Version 0.2. The API may change between minor versions until 1.0.
+> Version 0.4. The API may change between minor versions until 1.0.
 
 ## Products
 
@@ -172,13 +172,13 @@ Swift 6.4. macOS 15, iOS 18 or Linux. JSON is read and written with
 [Swift-JSON](https://github.com/ThorFuchs/Swift-JSON) 1.12 or later, or 2.x.
 
 ```swift
-.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.3.0")
+.package(url: "https://github.com/ThorFuchs/Swift-GitHub.git", from: "0.4.0")
 ```
 
 Then depend on `.product(name: "GitHubAPI", package: "Swift-GitHub")` and,
 for editing branches, `.product(name: "GitHubWorkspace", package: "Swift-GitHub")`.
 Before 1.0, minor versions may change the API. An app that wants to choose the
-moment itself can use `.upToNextMinor(from: "0.3.0")`; a package should accept
+moment itself can use `.upToNextMinor(from: "0.4.0")`; a package should accept
 every version below 1.0.0, so it fits into one graph with the others.
 
 ## Development

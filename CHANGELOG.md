@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - **Resolving conflicts.** `GitHubWorkspace.update()` moves the workspace to
   the branch's current commit, keeps the unpublished changes and returns a
