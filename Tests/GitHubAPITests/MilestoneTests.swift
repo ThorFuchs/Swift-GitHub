@@ -67,4 +67,84 @@ struct MilestoneTests {
             _ = try await client.milestone(owner: "octocat", repository: "Hello-World", number: 99)
         }
     }
+
+    // MARK: - Writing
+
+    @Test("Creates a milestone with a UTC due date")
+    func create() async throws {
+        let transport = MockTransport([
+            .json(Fixtures.milestone(id: 77, number: 5), status: 201), .json(Fixtures.milestone(), status: 201),
+        ])
+        let client = GitHubClient(token: nil, transport: transport)
+        // 10:00 in a UTC+2 zone.
+        let dueOn = try Date.ISO8601FormatStyle().parse("2027-01-31T10:00:00+02:00")
+
+        let milestone = try await client.createMilestone(
+            owner: "octocat", repository: "Hello-World", title: "v1.0", description: "Tracking", dueOn: dueOn
+        )
+        _ = try await client.createMilestone(owner: "octocat", repository: "Hello-World", title: "Short")
+
+        #expect(milestone.id == 77)
+        #expect(milestone.number == 5)
+        let requests = await transport.requests
+        #expect(requests.map(\.method) == [.post, .post])
+        #expect(requests[0].url.absoluteString == Self.root + "/milestones")
+        #expect(requests.map(\.bodyText) == [
+            #"{"title":"v1.0","description":"Tracking","due_on":"2027-01-31T08:00:00Z"}"#, #"{"title":"Short"}"#,
+        ])
+    }
+
+    static let updates: [(GitHubMilestoneUpdate, String)] = [
+        (GitHubMilestoneUpdate(state: .closed), #"{"state":"closed"}"#),
+        (GitHubMilestoneUpdate(state: .open), #"{"state":"open"}"#),
+        (GitHubMilestoneUpdate(dueOn: Date(timeIntervalSince1970: 1_801_382_400.75)), #"{"due_on":"2027-01-31T08:00:00Z"}"#),
+        (GitHubMilestoneUpdate(title: "v2"), #"{"title":"v2"}"#),
+        (GitHubMilestoneUpdate(description: ""), #"{"description":""}"#),
+    ]
+
+    @Test("Sends only the changed fields", arguments: updates)
+    func sparseUpdate(update: GitHubMilestoneUpdate, json: String) async throws {
+        let transport = MockTransport([.json(Fixtures.milestone())])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        _ = try await client.updateMilestone(owner: "octocat", repository: "Hello-World", number: 4, update)
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.method == .patch)
+        #expect(request.url.absoluteString == Self.root + "/milestones/4")
+        #expect(request.bodyText == json)
+    }
+
+    @Test("Uses a created milestone's number on an issue")
+    func assignToIssue() async throws {
+        let json = Fixtures.milestone(id: 77, number: 5)
+        let transport = MockTransport([.json(json, status: 201), .json(Fixtures.issue(milestone: json))])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        let milestone = try await client.createMilestone(owner: "octocat", repository: "Hello-World", title: "v1.0")
+        let issue = try await client.updateIssue(
+            owner: "octocat", repository: "Hello-World", number: 7,
+            GitHubIssueUpdate(milestone: .set(milestone.number))
+        )
+
+        #expect(issue.milestone == milestone.reference)
+        #expect(await transport.requests.last?.bodyText == #"{"milestone":5}"#)
+    }
+
+    @Test("Reports validation errors and an interrupted create, each after one request")
+    func failures() async throws {
+        let rejecting = MockTransport([.json(#"{"message":"Validation Failed"}"#, status: 422)])
+        await #expect(throws: GitHubError.validationFailed(message: "Validation Failed")) {
+            _ = try await GitHubClient(token: nil, transport: rejecting)
+                .createMilestone(owner: "octocat", repository: "Hello-World", title: "Taken")
+        }
+        #expect(await rejecting.requests.count == 1)
+
+        let losing = LostResponseTransport()
+        await #expect(throws: URLError.self) {
+            _ = try await GitHubClient(token: nil, transport: losing)
+                .createMilestone(owner: "octocat", repository: "Hello-World", title: "Lost")
+        }
+        #expect(await losing.requests.count == 1)
+    }
 }

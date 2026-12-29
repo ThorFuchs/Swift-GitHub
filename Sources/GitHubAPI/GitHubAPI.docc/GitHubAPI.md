@@ -58,12 +58,16 @@ the token in descriptions or logs.
 
 ### Issues and milestones
 
+- <doc:IssuesAndMilestones>
 - ``GitHubIssue``
 - ``GitHubMilestone``
 - ``GitHubMilestoneReference``
 - ``GitHubItemState``
 - ``GitHubStateFilter``
 - ``GitHubMilestoneFilter``
+- ``GitHubIssueUpdate``
+- ``GitHubMilestoneUpdate``
+- ``GitHubFieldUpdate``
 
 ### Files and Git data
 

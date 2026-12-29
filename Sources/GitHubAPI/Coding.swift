@@ -23,6 +23,11 @@ enum GitHubJSON {
 
 /// GitHub timestamps, such as `2026-12-13T16:53:34Z`.
 enum GitHubDate {
+    /// Formats a date in UTC with whole seconds.
+    static func format(_ date: Date) -> String {
+        date.formatted(Date.ISO8601FormatStyle())
+    }
+
     static func parse(_ text: String) -> Date? {
         if let date = try? Date.ISO8601FormatStyle().parse(text) {
             return date

@@ -20,6 +20,27 @@ actor MockTransport: HTTPTransport {
     }
 }
 
+/// Accepts requests and loses every answer, as a dropped connection does.
+actor LostResponseTransport: HTTPTransport {
+    private let error: any Error
+    private(set) var requests: [HTTPRequest] = []
+
+    init(_ error: any Error = URLError(.networkConnectionLost)) {
+        self.error = error
+    }
+
+    func send(_ request: HTTPRequest) async throws -> HTTPResponse {
+        requests.append(request)
+        throw error
+    }
+}
+
+extension HTTPRequest {
+    var bodyText: String? {
+        body.map { String(decoding: $0, as: UTF8.self) }
+    }
+}
+
 /// Records the waits of a device flow instead of sleeping.
 actor SleepRecorder {
     private(set) var durations: [Duration] = []

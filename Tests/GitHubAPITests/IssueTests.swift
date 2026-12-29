@@ -108,4 +108,126 @@ struct IssueTests {
             _ = try await client.issue(owner: "octocat", repository: "Hello-World", number: 7)
         }
     }
+
+    // MARK: - Writing
+
+    static let updates: [(GitHubIssueUpdate, String)] = [
+        (GitHubIssueUpdate(state: .closed), #"{"state":"closed"}"#),
+        (GitHubIssueUpdate(state: .open), #"{"state":"open"}"#),
+        (GitHubIssueUpdate(milestone: .set(4)), #"{"milestone":4}"#),
+        (GitHubIssueUpdate(milestone: .clear), #"{"milestone":null}"#),
+        (GitHubIssueUpdate(title: "New"), #"{"title":"New"}"#),
+        (GitHubIssueUpdate(body: .set("Text")), #"{"body":"Text"}"#),
+        (GitHubIssueUpdate(body: .clear), #"{"body":null}"#),
+    ]
+
+    @Test("Sends only the changed fields", arguments: updates)
+    func sparseUpdate(update: GitHubIssueUpdate, json: String) async throws {
+        let transport = MockTransport([.json(Fixtures.issue())])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        _ = try await client.updateIssue(owner: "octocat", repository: "Hello-World", number: 7, update)
+
+        let request = try #require(await transport.requests.first)
+        #expect(request.method == .patch)
+        #expect(request.url.absoluteString == Self.root + "/issues/7")
+        #expect(request.bodyText == json)
+    }
+
+    @Test("Closes and reopens an issue")
+    func closeAndReopen() async throws {
+        let transport = MockTransport([.json(Fixtures.issue(state: "closed")), .json(Fixtures.issue(state: "open"))])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        let closed = try await client.updateIssue(
+            owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(state: .closed)
+        )
+        let reopened = try await client.updateIssue(
+            owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(state: .open)
+        )
+
+        #expect(closed.state == .closed)
+        #expect(reopened.state == .open)
+    }
+
+    @Test("Creates an issue")
+    func create() async throws {
+        let json = Fixtures.issue(id: 9_010, number: 10, milestone: Fixtures.milestone(number: 4))
+        let transport = MockTransport([.json(json, status: 201), .json(json, status: 201)])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        let issue = try await client.createIssue(
+            owner: "octocat", repository: "Hello-World", title: "Found a bug", body: "It fails.", milestone: 4
+        )
+        _ = try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "Short")
+
+        #expect(issue.id == 9_010)
+        #expect(issue.number == 10)
+        #expect(issue.milestone?.number == 4)
+        let requests = await transport.requests
+        #expect(requests.map(\.method) == [.post, .post])
+        #expect(requests[0].url.absoluteString == Self.root + "/issues")
+        #expect(requests.map(\.bodyText) == [
+            #"{"title":"Found a bug","body":"It fails.","milestone":4}"#, #"{"title":"Short"}"#,
+        ])
+    }
+
+    @Test("Returns GitHub's resource when it ignored the milestone", arguments: [nil, "null"] as [String?])
+    func ignoredMilestone(milestone: String?) async throws {
+        let json = Fixtures.issue(milestone: milestone)
+        let client = GitHubClient(token: nil, transport: MockTransport([.json(json, status: 201), .json(json)]))
+
+        let created = try await client.createIssue(
+            owner: "octocat", repository: "Hello-World", title: "Found a bug", milestone: 4
+        )
+        let updated = try await client.updateIssue(
+            owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(milestone: .set(4))
+        )
+
+        #expect(created.milestone == nil)
+        #expect(updated.milestone == nil)
+    }
+
+    @Test("Keeps the client's errors for writes")
+    func writeErrors() async throws {
+        let transport = MockTransport([
+            .json(#"{"message":"Validation Failed"}"#, status: 422),
+            .json(#"{"message":"Slow down"}"#, status: 403, headers: ["Retry-After": "30"]),
+        ])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        await #expect(throws: GitHubError.validationFailed(message: "Validation Failed")) {
+            _ = try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "x", milestone: 99)
+        }
+        await #expect(throws: GitHubError.rateLimited(rateLimit: nil, retryAfter: .seconds(30))) {
+            _ = try await client.updateIssue(
+                owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(state: .closed)
+            )
+        }
+        #expect(await transport.requests.count == 2)
+    }
+
+    @Test("Sends an interrupted create once and throws the transport's error")
+    func interruptedCreate() async throws {
+        let transport = LostResponseTransport()
+        let client = GitHubClient(token: nil, transport: transport)
+
+        let error = await #expect(throws: URLError.self) {
+            _ = try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "x")
+        }
+
+        #expect(error?.code == .networkConnectionLost)
+        #expect(await transport.requests.count == 1)
+    }
+
+    @Test("Passes cancellation through")
+    func cancelledCreate() async throws {
+        let transport = LostResponseTransport(CancellationError())
+        let client = GitHubClient(token: nil, transport: transport)
+
+        await #expect(throws: CancellationError.self) {
+            _ = try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "x")
+        }
+        #expect(await transport.requests.count == 1)
+    }
 }
