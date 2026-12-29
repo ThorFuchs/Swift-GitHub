@@ -1,7 +1,7 @@
 # Swift-GitHub
 
 Edit GitHub repositories from Swift through the REST API, without Git or a
-local clone. Built for [CodeDocs](https://github.com/ThorFuchs/CodeDocs), usable
+local clone. Built for CodeDocs, usable
 by any app on macOS, iOS and Linux.
 
 > Version 0.2. The API may change between minor versions until 1.0.
