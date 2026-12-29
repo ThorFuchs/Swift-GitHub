@@ -184,8 +184,8 @@ public actor GitHubWorkspace {
     ///   or the transport's error.
     public func write(_ content: Data, to path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await currentBaseFile(at: path)
-        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        let base = try await editingBase(of: path)
+        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base.sha, baseMode: base.mode))
         advance(path)
     }
 
@@ -197,11 +197,11 @@ public actor GitHubWorkspace {
     ///   `GitHubError`, or the transport's error.
     public func delete(_ path: String) async throws {
         let path = try WorkspacePath.normalize(path)
-        let base = try await currentBaseFile(at: path)
-        if base == nil, changeset[path] == nil {
+        let base = try await editingBase(of: path)
+        if base.sha == nil, changeset[path] == nil {
             throw GitHubWorkspaceError.notFound(path)
         }
-        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base.sha, baseMode: base.mode))
         advance(path)
     }
 
@@ -313,10 +313,10 @@ public actor GitHubWorkspace {
     ) async throws -> WorkspaceFileVersion {
         let path = try WorkspacePath.normalize(path)
         try check(version, for: path)
-        let base = try await currentBaseFile(at: path)
+        let base = try await editingBase(of: path)
         try Task.checkCancellation()
         try check(version, for: path)
-        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base?.sha, baseMode: base?.mode))
+        changeset.record(PendingChange(path: path, kind: .write(content), baseBlobSHA: base.sha, baseMode: base.mode))
         advance(path)
         return currentVersion(of: path)
     }
@@ -335,13 +335,13 @@ public actor GitHubWorkspace {
     public func delete(_ path: String, expecting version: WorkspaceFileVersion) async throws -> WorkspaceFileVersion {
         let path = try WorkspacePath.normalize(path)
         try check(version, for: path)
-        let base = try await currentBaseFile(at: path)
+        let base = try await editingBase(of: path)
         try Task.checkCancellation()
         try check(version, for: path)
-        if base == nil, changeset[path] == nil {
+        if base.sha == nil, changeset[path] == nil {
             throw GitHubWorkspaceError.notFound(path)
         }
-        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base?.sha, baseMode: base?.mode))
+        changeset.record(PendingChange(path: path, kind: .delete, baseBlobSHA: base.sha, baseMode: base.mode))
         advance(path)
         return currentVersion(of: path)
     }
@@ -616,13 +616,19 @@ public actor GitHubWorkspace {
         return entry
     }
 
-    /// The file at a path in the base commit, looked up again if the base
-    /// changed while loading, so the result belongs to the current base.
-    private func currentBaseFile(at path: String) async throws -> GitHubTree.Entry? {
+    /// The file a new edit to a path is based on: the pending change's base if
+    /// there is one, otherwise the file in the base commit.
+    ///
+    /// A pending change keeps its base when the workspace moves to a newer
+    /// commit. Taking the newer file instead would hide someone else's change
+    /// from the next publish, which would then overwrite it.
+    private func editingBase(of path: String) async throws -> (sha: String?, mode: String?) {
         while true {
+            if let change = changeset[path] { return (change.baseBlobSHA, change.baseMode) }
             let tree = changeset.baseTreeSHA
             let base = try await baseFile(at: path)
-            if tree == changeset.baseTreeSHA { return base }
+            // Look again if the base or the change appeared while loading.
+            if tree == changeset.baseTreeSHA, changeset[path] == nil { return (base?.sha, base?.mode) }
         }
     }
 
