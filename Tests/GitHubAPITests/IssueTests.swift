@@ -230,4 +230,17 @@ struct IssueTests {
         }
         #expect(await transport.requests.count == 1)
     }
+
+    @Test("Sends nothing if the task is already cancelled")
+    func cancelledBeforeCreate() async throws {
+        let transport = MockTransport([.json(Fixtures.issue(), status: 201)])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "x")
+        }
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+        #expect(await transport.requests.isEmpty)
+    }
 }

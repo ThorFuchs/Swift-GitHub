@@ -154,6 +154,11 @@ public actor GitHubClient {
     }
 
     private func send(_ method: HTTPMethod, url: URL, body: Data?) async throws -> HTTPResponse {
+        try await dispatch(prepare(method, url: url, body: body))
+    }
+
+    /// Builds a request with the current token. Nothing is sent yet.
+    func prepare(_ method: HTTPMethod, url: URL, body: Data?) async throws -> HTTPRequest {
         // Never send the token to another host, such as a `Link` header that
         // points elsewhere.
         guard url.scheme == configuration.apiBaseURL.scheme,
@@ -173,7 +178,12 @@ public actor GitHubClient {
         if body != nil {
             headers["Content-Type"] = "application/json"
         }
-        let response = try await transport.send(HTTPRequest(method: method, url: url, headers: headers, body: body))
+        return HTTPRequest(method: method, url: url, headers: headers, body: body)
+    }
+
+    /// Hands a prepared request to the transport once.
+    func dispatch(_ request: HTTPRequest) async throws -> HTTPResponse {
+        let response = try await transport.send(request)
         if let limit = GitHubRateLimit(response: response) {
             rateLimit = limit
         }

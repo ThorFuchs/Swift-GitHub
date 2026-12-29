@@ -17,7 +17,11 @@ enum GitHubJSON {
     }
 
     static func encode<T: Encodable>(_ value: T) throws -> Data {
-        try JSONWriter().encode(value)
+        do {
+            return try JSONWriter().encode(value)
+        } catch where JSONDiagnostic(error).kind == .cancellation {
+            throw CancellationError()
+        }
     }
 }
 

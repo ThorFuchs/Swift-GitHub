@@ -77,6 +77,13 @@ the token in descriptions or logs.
 - ``GitHubTree``
 - ``GitHubBlob``
 
+### Conditional commits
+
+- <doc:ConditionalCommits>
+- ``GitHubFileChange``
+- ``GitHubBranchCommit``
+- ``GitHubCommitError``
+
 ### Transport
 
 - ``HTTPTransport``
