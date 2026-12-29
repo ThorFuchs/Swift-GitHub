@@ -1,7 +1,8 @@
 # Swift-GitHub 0.3.0
 
 Adds issues, milestones and commits that land only on the branch state you
-reviewed. All additions are source compatible with 0.2.1.
+reviewed, and fixes a hidden conflict in `GitHubWorkspace` that could overwrite
+someone else's change. All additions are source compatible with 0.2.1.
 
 ## GitHubAPI
 
@@ -22,7 +23,17 @@ reviewed. All additions are source compatible with 0.2.1.
 - A request whose task is cancelled before its body is encoded throws
   `CancellationError` with Swift-JSON 2 too, instead of Swift-JSON's error.
 
-`GitHubWorkspace` has no API changes, and `publish` works as before.
+## GitHubWorkspace
+
+- **Fixed: editing a file again could hide a conflict.** If someone else
+  changed a file on the branch while you had an unpublished change to it, and
+  a publish moved the workspace to the newer commit, editing or deleting that
+  file again took their version as its base. The next publish then overwrote
+  their change. A pending change now keeps its base, so `publish` throws
+  `GitHubWorkspaceError.conflict`. 0.2.0 and 0.2.1 are affected too.
+- A moved executable stays executable when it's edited again.
+
+There are no API changes in this module.
 
 ## Tested with simulated responses
 
