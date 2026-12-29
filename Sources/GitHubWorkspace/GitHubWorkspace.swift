@@ -607,13 +607,82 @@ public actor GitHubWorkspace {
                             body: pullRequest.body, isDraft: pullRequest.isDraft
                         )
                     } catch {
-                        throw PullRequestFailure(published: result, baseBranch: branch, error: error)
+                        var failure = PullRequestFailure(published: result, baseBranch: branch, error: error)
+                        failure.options = PullRequestOptions(
+                            title: pullRequest.title ?? Self.firstLine(of: message),
+                            body: pullRequest.body, isDraft: pullRequest.isDraft
+                        )
+                        throw failure
                     }
                 }
                 return result
             }
         }
         throw GitHubWorkspaceError.branchKeepsMoving
+    }
+
+    /// Opens the pull request that a publish couldn't open.
+    ///
+    /// The failed attempt may have reached GitHub without its answer coming
+    /// back. So this looks for the pull request first and opens one only if
+    /// there's none, with the title, description and draft state in
+    /// ``PullRequestFailure/options``. It makes no commit and doesn't change
+    /// the workspace. If it throws, call it again with the same failure.
+    ///
+    /// - Parameter failure: The failure that ``publish(message:to:)`` threw.
+    /// - Returns: What was published, now with its pull request. One that was
+    ///   already there can differ from the options, or be closed or merged by
+    ///   now; check its `state`.
+    /// - Throws: `CancellationError`, `GitHubError`, or the transport's error.
+    public func openPullRequest(after failure: PullRequestFailure) async throws -> PublishResult {
+        var result = failure.published
+        if let existing = try await existingPullRequest(for: failure) {
+            result.pullRequest = existing
+            return result
+        }
+        var title = failure.options.title
+        if title == nil {
+            let commit = try await client.commit(
+                owner: location.owner, repository: location.repository, sha: result.commitSHA
+            )
+            title = Self.firstLine(of: commit.message)
+        }
+        try Task.checkCancellation()
+        do {
+            result.pullRequest = try await client.createPullRequest(
+                owner: location.owner, repository: location.repository,
+                title: title ?? result.branch, head: result.branch, base: failure.baseBranch,
+                body: failure.options.body, isDraft: failure.options.isDraft
+            )
+        } catch let error as GitHubError {
+            // GitHub refuses a second one, such as when the first attempt
+            // arrived only after the lookup.
+            guard case .validationFailed = error, let existing = try await existingPullRequest(for: failure) else {
+                throw error
+            }
+            result.pullRequest = existing
+        }
+        return result
+    }
+
+    /// The open pull request between the failure's branches, or a closed one
+    /// for exactly the published commit.
+    private func existingPullRequest(for failure: PullRequestFailure) async throws -> GitHubPullRequest? {
+        var page: GitHubPage<GitHubPullRequest>? = try await client.pullRequests(
+            owner: location.owner, repository: location.repository, state: .all,
+            head: failure.published.branch, base: failure.baseBranch
+        )
+        var closed: GitHubPullRequest?
+        while let current = page {
+            for pullRequest in current.items
+            where pullRequest.headBranch == failure.published.branch && pullRequest.baseBranch == failure.baseBranch {
+                if pullRequest.state == "open" { return pullRequest }
+                // An older one can be left from a deleted branch of that name.
+                if closed == nil, pullRequest.headSHA == failure.published.commitSHA { closed = pullRequest }
+            }
+            page = try await client.nextPage(after: current)
+        }
+        return closed
     }
 
     // MARK: - Internals
@@ -814,9 +883,9 @@ public struct PullRequestOptions: Hashable, Sendable {
 /// The commit is on its new branch, but the pull request couldn't be opened.
 ///
 /// The workspace is already on the new branch at the commit, without the
-/// published changes. Open the pull request yourself, for example with
-/// `GitHubClient.createPullRequest`; publishing again would make another
-/// commit.
+/// published changes. Pass the failure to
+/// ``GitHubWorkspace/openPullRequest(after:)`` to try again; publishing again
+/// would make another commit.
 public struct PullRequestFailure: Error, Sendable {
     /// What was published, without a pull request.
     public var published: PublishResult
@@ -824,6 +893,9 @@ public struct PullRequestFailure: Error, Sendable {
     public var baseBranch: String
     /// Why the pull request couldn't be opened.
     public var error: any Error
+    /// The pull request to open. Without a title, it gets the first line of
+    /// the commit message.
+    public var options = PullRequestOptions()
 
     /// Creates a failure.
     ///

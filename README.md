@@ -63,6 +63,11 @@ for conflict in try await workspace.update() {
 Nothing is sent until the next `publish`, which reports a new conflict if the
 file changed again.
 
+If the commit is on its new branch but the pull request failed, `publish`
+throws `PullRequestFailure`. Pass it to `openPullRequest(after:)`, which looks
+for the pull request first, so an answer lost on the way doesn't lead to a
+second one.
+
 An autosave can hold content older than the workspace's. Read with
 `observe(_:)` and save with `write(_:to:expecting:)`: a stale save throws
 `WorkspaceVersionConflict` instead of replacing the newer edit. Edits made

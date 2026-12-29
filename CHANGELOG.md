@@ -26,6 +26,13 @@
   the content you choose. A further change on the branch is reported as a
   new conflict. `entries(in:)` also lists changed files that someone else
   deleted.
+- **Opening a missing pull request.** When a publish made its branch but not
+  the pull request, `GitHubWorkspace.openPullRequest(after:)` takes the
+  `PullRequestFailure` and opens it, or returns it if the first attempt did
+  arrive. `PullRequestFailure.options` holds its title, text and draft state.
+- **Reading pull requests.** `pullRequests(owner:repository:state:head:base:perPage:)`
+  lists them and `pullRequest(owner:repository:number:)` returns one.
+  `GitHubPullRequest` has `headBranch`, `headSHA`, `baseBranch` and `mergedAt`.
 - **Fixed: editing a file again could hide a conflict.** If someone else
   changed a file on the branch while you edited it during a publish, a later
   write or deletion of that file took their version as its base. The next

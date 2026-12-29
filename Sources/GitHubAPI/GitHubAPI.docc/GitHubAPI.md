@@ -69,6 +69,10 @@ the token in descriptions or logs.
 - ``GitHubMilestoneUpdate``
 - ``GitHubFieldUpdate``
 
+### Pull requests
+
+- ``GitHubPullRequest``
+
 ### Files and Git data
 
 - ``GitHubContents``

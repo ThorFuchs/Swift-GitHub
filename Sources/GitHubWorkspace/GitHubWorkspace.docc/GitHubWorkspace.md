@@ -120,7 +120,8 @@ while it uploads stay in the changeset:
 - When the commit is on a new branch but the pull request fails,
   ``PullRequestFailure`` carries the published commit. The workspace is on
   the new branch with only the remaining edits, so publishing again doesn't
-  repeat the commit.
+  repeat the commit. ``GitHubWorkspace/openPullRequest(after:)`` opens the
+  missing pull request, or returns it if the first attempt did arrive.
 
 Save the changeset after publishing to keep the remaining edits; the
 library doesn't persist anything itself.
@@ -163,3 +164,4 @@ with ``GitHubWorkspace/init(client:changeset:)`` after
 - ``PullRequestOptions``
 - ``PublishResult``
 - ``PullRequestFailure``
+- ``GitHubWorkspace/openPullRequest(after:)``

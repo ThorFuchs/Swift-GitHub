@@ -186,6 +186,51 @@ extension GitHubClient {
 
     // MARK: - Pull requests
 
+    /// Returns the first page of a repository's pull requests, newest first.
+    ///
+    /// - Parameters:
+    ///   - owner: The owner's login.
+    ///   - repository: The repository name.
+    ///   - state: Which pull requests to list, by state. Merged ones are closed.
+    ///   - head: Only those from this branch. A branch of a fork is written
+    ///     `login:branch`; `nil` for all.
+    ///   - base: Only those into this branch; `nil` for all.
+    ///   - perPage: Pull requests per page, up to 100.
+    /// - Returns: The first page.
+    /// - Throws: ``GitHubError``, or the transport's error.
+    public func pullRequests(
+        owner: String,
+        repository: String,
+        state: GitHubStateFilter,
+        head: String? = nil,
+        base: String? = nil,
+        perPage: Int = 100
+    ) async throws -> GitHubPage<GitHubPullRequest> {
+        var query = [URLQueryItem(name: "state", value: state.rawValue)]
+        if let head {
+            // GitHub ignores a head without its owner and lists everything.
+            query.append(URLQueryItem(name: "head", value: head.contains(":") ? head : owner + ":" + head))
+        }
+        if let base {
+            query.append(URLQueryItem(name: "base", value: base))
+        }
+        query.append(URLQueryItem(name: "per_page", value: String(min(max(perPage, 1), 100))))
+        return try await page(path: RepositoryPath.repository(owner, repository) + "/pulls", query: query)
+    }
+
+    /// Returns a pull request.
+    ///
+    /// - Parameters:
+    ///   - owner: The owner's login.
+    ///   - repository: The repository name.
+    ///   - number: The number in the repository, not the ``GitHubPullRequest/id``.
+    /// - Returns: The pull request.
+    /// - Throws: ``GitHubError/notFound(message:)`` if there's none with that
+    ///   number, another ``GitHubError``, or the transport's error.
+    public func pullRequest(owner: String, repository: String, number: Int) async throws -> GitHubPullRequest {
+        try await request(path: RepositoryPath.repository(owner, repository) + "/pulls/\(number)")
+    }
+
     /// Opens a pull request.
     ///
     /// - Parameters:
