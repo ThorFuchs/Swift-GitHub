@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `GitHubAPI`: typed reads for issues and milestones (#11, #12).
+  `issues(owner:repository:state:milestone:perPage:)`,
+  `issue(owner:repository:number:)`, `milestones(owner:repository:state:perPage:)`
+  and `milestone(owner:repository:number:)` return `GitHubIssue` and
+  `GitHubMilestone`. `GitHubIssue.isPullRequest` marks the pull requests that
+  GitHub lists among issues. Both use the same `GitHubMilestoneReference`.
+
 ## 0.2.1
 
 - Accepts Swift-JSON 2 as well as Swift-JSON 1, from 1.12.0. The newest releases of the platform

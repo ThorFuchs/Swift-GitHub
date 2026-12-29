@@ -56,6 +56,15 @@ the token in descriptions or logs.
 - ``GitHubRepository``
 - ``GitHubBranch``
 
+### Issues and milestones
+
+- ``GitHubIssue``
+- ``GitHubMilestone``
+- ``GitHubMilestoneReference``
+- ``GitHubItemState``
+- ``GitHubStateFilter``
+- ``GitHubMilestoneFilter``
+
 ### Files and Git data
 
 - ``GitHubContents``

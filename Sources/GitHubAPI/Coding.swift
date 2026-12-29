@@ -55,6 +55,14 @@ extension KeyedDecodingContainer {
         }
         return date
     }
+
+    /// Decodes a GitHub timestamp that must be present.
+    func decodeDate(forKey key: Key) throws -> Date {
+        guard let date = try decodeDateIfPresent(forKey: key) else {
+            throw DecodingError.dataCorruptedError(forKey: key, in: self, debugDescription: "Missing timestamp")
+        }
+        return date
+    }
 }
 
 /// Base64 as GitHub sends it, with line breaks.

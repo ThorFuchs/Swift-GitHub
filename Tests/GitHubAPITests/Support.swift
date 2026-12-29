@@ -52,4 +52,36 @@ enum Fixtures {
          "topics":["octocat"],"license":null}
         """#
     }
+
+    /// IDs and numbers differ on purpose: endpoints take the number.
+    static func milestone(
+        id: Int = 1_002_604, number: Int = 4, title: String = "v1.0", description: String = #""Tracking""#,
+        state: String = "open", dueOn: String = "null", closedAt: String = "null"
+    ) -> String {
+        #"""
+        {"url":"https://api.github.com/repos/octocat/Hello-World/milestones/\#(number)",
+         "html_url":"https://github.com/octocat/Hello-World/milestone/\#(number)",
+         "id":\#(id),"node_id":"MDk6TWlsZXN0b25l","number":\#(number),"state":"\#(state)","title":"\#(title)",
+         "description":\#(description),"creator":{"login":"octocat","id":1},"open_issues":4,"closed_issues":8,
+         "created_at":"2026-04-10T20:09:31Z","updated_at":"2026-12-14T09:10:11Z",
+         "closed_at":\#(closedAt),"due_on":\#(dueOn)}
+        """#
+    }
+
+    static func issue(
+        id: Int = 9_001, number: Int = 7, title: String = "Found a bug", body: String = #""It fails.""#,
+        state: String = "open", milestone: String? = "null", pullRequest: Bool = false
+    ) -> String {
+        let kind = pullRequest ? "pull" : "issues"
+        let milestoneField = milestone.map { #""milestone":\#($0),"# } ?? ""
+        let pullField = pullRequest
+            ? #""pull_request":{"url":"https://api.github.com/repos/octocat/Hello-World/pulls/\#(number)"},"#
+            : ""
+        return #"""
+        {"id":\#(id),"node_id":"MDU6SXNzdWUx","number":\#(number),"title":"\#(title)","body":\#(body),
+         "html_url":"https://github.com/octocat/Hello-World/\#(kind)/\#(number)","state":"\#(state)",
+         \#(milestoneField)\#(pullField)"labels":[{"id":1,"name":"bug"}],"assignees":[],"comments":0,
+         "user":{"login":"octocat","id":1},"created_at":"2026-12-13T16:53:34Z","updated_at":"2026-12-14T09:10:11Z"}
+        """#
+    }
 }
