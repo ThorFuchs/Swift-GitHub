@@ -50,6 +50,24 @@ meantime, the commit is built on its new state; only if someone changed one
 of the same files does `publish` throw `GitHubWorkspaceError.conflict(paths:)`
 and keep the changes. File modes, such as executables, are kept.
 
+To settle a conflict, move to the branch's current commit and decide for each
+file with the common base, your version and the branch's at hand:
+
+```swift
+for conflict in try await workspace.update() {
+    let merged = merge(conflict.base, conflict.local, conflict.remote)  // your merge or a person's choice
+    try await workspace.resolve(conflict, with: merged)
+}
+```
+
+Nothing is sent until the next `publish`, which reports a new conflict if the
+file changed again.
+
+If the commit is on its new branch but the pull request failed, `publish`
+throws `PullRequestFailure`. Pass it to `openPullRequest(after:)`, which looks
+for the pull request first, so an answer lost on the way doesn't lead to a
+second one.
+
 An autosave can hold content older than the workspace's. Read with
 `observe(_:)` and save with `write(_:to:expecting:)`: a stale save throws
 `WorkspaceVersionConflict` instead of replacing the newer edit. Edits made

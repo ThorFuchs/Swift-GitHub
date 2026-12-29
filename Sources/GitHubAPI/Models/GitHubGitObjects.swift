@@ -139,6 +139,14 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
     public var isDraft: Bool
     /// The pull request's page.
     public var htmlURL: URL?
+    /// The branch with the changes.
+    public var headBranch: String?
+    /// The latest commit of the branch with the changes.
+    public var headSHA: String?
+    /// The branch it merges into.
+    public var baseBranch: String?
+    /// When it was merged; `nil` if it wasn't.
+    public var mergedAt: Date?
 
     /// Creates a pull request value.
     ///
@@ -162,6 +170,13 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
         case id, number, title, state
         case isDraft = "draft"
         case htmlURL = "html_url"
+        case head, base
+        case mergedAt = "merged_at"
+    }
+
+    private struct Side: Decodable {
+        var ref: String?
+        var sha: String?
     }
 
     /// Decodes a pull request from the API's JSON.
@@ -176,5 +191,10 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
         state = try container.decodeIfPresent(String.self, forKey: .state) ?? "open"
         isDraft = try container.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
         htmlURL = try container.decodeURLIfPresent(forKey: .htmlURL)
+        let head = try container.decodeIfPresent(Side.self, forKey: .head)
+        headBranch = head?.ref
+        headSHA = head?.sha
+        baseBranch = try container.decodeIfPresent(Side.self, forKey: .base)?.ref
+        mergedAt = try container.decodeDateIfPresent(forKey: .mergedAt)
     }
 }

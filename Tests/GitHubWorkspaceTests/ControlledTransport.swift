@@ -9,6 +9,8 @@ actor ControlledTransport: HTTPTransport {
     private var holds: [(method: HTTPMethod, fragment: String, hold: Hold)] = []
     private var failures: [(method: HTTPMethod, fragment: String)] = []
 
+    private var losses: [(method: HTTPMethod, fragment: String)] = []
+
     struct Failure: Error {}
 
     init(_ github: FakeGitHub) {
@@ -28,6 +30,12 @@ actor ControlledTransport: HTTPTransport {
         failures.append((method, fragment))
     }
 
+    /// Delivers the next request whose path contains `fragment`, but loses
+    /// the answer.
+    func loseAnswer(_ method: HTTPMethod, containing fragment: String) {
+        losses.append((method, fragment))
+    }
+
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         if let index = failures.firstIndex(where: { request.method == $0.method && request.url.path.contains($0.fragment) }) {
             failures.remove(at: index)
@@ -36,6 +44,11 @@ actor ControlledTransport: HTTPTransport {
         if let index = holds.firstIndex(where: { request.method == $0.method && request.url.path.contains($0.fragment) }) {
             let hold = holds.remove(at: index).hold
             await hold.arrive()
+        }
+        if let index = losses.firstIndex(where: { request.method == $0.method && request.url.path.contains($0.fragment) }) {
+            losses.remove(at: index)
+            _ = try await github.send(request)
+            throw Failure()
         }
         // Returns normally even if the task was cancelled meanwhile.
         return try await github.send(request)

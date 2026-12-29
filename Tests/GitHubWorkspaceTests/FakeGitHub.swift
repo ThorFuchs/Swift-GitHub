@@ -188,19 +188,69 @@ actor FakeGitHub: HTTPTransport {
             refs[branch] = sha
             return Self.reference(branch, sha, status: 201)
 
+        case (.get, "/pulls"):
+            let items = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            let query = Dictionary(uniqueKeysWithValues: items.map { ($0.name, $0.value ?? "") })
+            let matches = pullRequests.indices.reversed().filter { index in
+                let pull = pullRequests[index]
+                // Like GitHub, ignore a head without an owner.
+                let head = query["head"].flatMap { $0.contains(":") ? $0 : nil }
+                return (head == nil || head == "\(owner):\(pull.head)")
+                    && (query["base"] == nil || query["base"] == pull.base)
+                    && (query["state"] == "all" || (query["state"] ?? "open") == (closed[index] == nil ? "open" : "closed"))
+            }
+            let data = try JSONSerialization.data(withJSONObject: matches.map(pullJSON))
+            return HTTPResponse(statusCode: 200, headers: ["Content-Type": "application/json"], body: data)
+
         case (.post, "/pulls"):
-            guard let title = body?["title"] as? String, let head = body?["head"] as? String,
+            guard !refusesPullRequests, let title = body?["title"] as? String, let head = body?["head"] as? String,
                   let base = body?["base"] as? String else { return Self.invalid }
             let draft = body?["draft"] as? Bool ?? (body?["draft"] as? NSNumber)?.boolValue ?? false
+            guard !pullRequests.indices.contains(where: {
+                closed[$0] == nil && pullRequests[$0].head == head && pullRequests[$0].base == base
+            }) else { return Self.json(["message": "A pull request already exists"], status: 422) }
             pullRequests.append((title, head, base, body?["body"] as? String, draft))
-            return Self.json([
-                "id": 100, "number": pullRequests.count, "title": title, "state": "open", "draft": draft,
-                "html_url": "https://github.com/\(owner)/\(repository)/pull/\(pullRequests.count)",
-            ], status: 201)
+            return Self.json(pullJSON(pullRequests.count - 1), status: 201)
 
         default:
             return Self.notFound
         }
+    }
+
+    /// Closed pull requests by index, with their branch's commit then.
+    private var closed: [Int: String] = [:]
+
+    /// Closes the pull request with a number and keeps its commit.
+    func closePullRequest(_ number: Int) {
+        closed[number - 1] = refs[pullRequests[number - 1].head]!
+    }
+
+    /// Opens a pull request as another client would.
+    func openPullRequest(head: String, base: String = "main") {
+        pullRequests.append(("Elsewhere", head, base, nil, false))
+    }
+
+    private var refusesPullRequests = false
+
+    /// Refuses every new pull request.
+    func refusePullRequests() {
+        refusesPullRequests = true
+    }
+
+    /// Creates or moves a branch.
+    func setBranch(_ branch: String, to commit: String?) {
+        refs[branch] = commit
+    }
+
+    private func pullJSON(_ index: Int) -> [String: Any] {
+        let pull = pullRequests[index]
+        return [
+            "id": 100 + index, "number": index + 1, "title": pull.title,
+            "state": closed[index] == nil ? "open" : "closed", "draft": pull.draft,
+            "html_url": "https://github.com/\(owner)/\(repository)/pull/\(index + 1)",
+            "head": ["ref": pull.head, "sha": closed[index] ?? refs[pull.head] ?? ""],
+            "base": ["ref": pull.base, "sha": refs[pull.base] ?? ""],
+        ]
     }
 
     // MARK: - Object store

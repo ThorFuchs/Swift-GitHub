@@ -34,6 +34,41 @@ branch's current version:
 - If the branch moves while publishing, the workspace tries again, up to
   three times.
 
+### Resolving conflicts
+
+``GitHubWorkspace/update()`` moves the workspace to the branch's current
+commit, keeps your changes and returns a ``WorkspaceConflict`` for each file
+changed on both sides, with the common base, your version and the branch's:
+
+```swift
+do {
+    _ = try await workspace.publish(message: message)
+} catch GitHubWorkspaceError.conflict {
+    for conflict in try await workspace.update() {
+        // merge(base:local:remote:) is yours: a text merge or a person's choice.
+        let merged = try await merge(conflict.base, conflict.local, conflict.remote)
+        try await workspace.resolve(conflict, with: merged)
+    }
+    // Show the result, then publish again.
+}
+```
+
+- ``GitHubWorkspace/resolve(_:with:)`` takes the merged content, your version
+  or the branch's; `nil` deletes the file. It changes only the local
+  changeset.
+- A resolved change is based on the version you compared with. If the file
+  changes on the branch once more, publishing reports a new conflict instead
+  of overwriting it.
+- If you edit the file or update again before resolving, `resolve` throws
+  ``WorkspaceVersionConflict`` and keeps the newer edit.
+- Editing a conflicting file with ``GitHubWorkspace/write(_:to:)`` doesn't
+  settle its conflict. ``GitHubWorkspace/discardChanges(to:)`` does: after an
+  update the file reads as it is on the branch.
+- Unresolved conflicts survive ``Changeset/encoded()``. Call
+  ``GitHubWorkspace/update()`` after reopening to get them again.
+
+The library compares whole files and never merges content itself.
+
 ### Conditional edits
 
 An editor that saves later, such as an autosave, can hold content that is
@@ -85,7 +120,8 @@ while it uploads stay in the changeset:
 - When the commit is on a new branch but the pull request fails,
   ``PullRequestFailure`` carries the published commit. The workspace is on
   the new branch with only the remaining edits, so publishing again doesn't
-  repeat the commit.
+  repeat the commit. ``GitHubWorkspace/openPullRequest(after:)`` opens the
+  missing pull request, or returns it if the first attempt did arrive.
 
 Save the changeset after publishing to keep the remaining edits; the
 library doesn't persist anything itself.
@@ -110,6 +146,12 @@ with ``GitHubWorkspace/init(client:changeset:)`` after
 - ``PendingChange``
 - ``RepositoryLocation``
 
+### Conflicts
+
+- ``GitHubWorkspace/update()``
+- ``GitHubWorkspace/resolve(_:with:)``
+- ``WorkspaceConflict``
+
 ### Conditional edits
 
 - ``WorkspaceFile``
@@ -122,3 +164,4 @@ with ``GitHubWorkspace/init(client:changeset:)`` after
 - ``PullRequestOptions``
 - ``PublishResult``
 - ``PullRequestFailure``
+- ``GitHubWorkspace/openPullRequest(after:)``
