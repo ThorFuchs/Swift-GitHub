@@ -16,7 +16,8 @@
   `commitFiles(owner:repository:branch:expectedHeadSHA:message:changes:)`
   commits only if the branch still points to the expected commit, checked by
   GitHub in the same operation. `GitHubCommitError` tells a moved branch, a
-  refusal and an unknown outcome apart. `GitHubWorkspace.publish` is
+  refusal and an unknown outcome apart; cancellation passes unchanged.
+  `GitHubWorkspace.publish` is
   unchanged.
 - A request whose task is cancelled before its body is encoded throws
   `CancellationError` with Swift-JSON 2 too, instead of Swift-JSON's error.

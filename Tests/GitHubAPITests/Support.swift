@@ -39,6 +39,11 @@ extension HTTPRequest {
     var bodyText: String? {
         body.map { String(decoding: $0, as: UTF8.self) }
     }
+
+    /// The body as a JSON object, to compare all keys whatever their order.
+    var bodyObject: NSDictionary? {
+        body.flatMap { try? JSONSerialization.jsonObject(with: $0) as? NSDictionary }
+    }
 }
 
 /// Records the waits of a device flow instead of sleeping.
@@ -105,4 +110,8 @@ enum Fixtures {
          "user":{"login":"octocat","id":1},"created_at":"2026-12-13T16:53:34Z","updated_at":"2026-12-14T09:10:11Z"}
         """#
     }
+}
+
+func jsonObject(_ text: String) -> NSDictionary? {
+    try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? NSDictionary
 }

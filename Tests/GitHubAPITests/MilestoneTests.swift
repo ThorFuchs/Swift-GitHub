@@ -89,8 +89,8 @@ struct MilestoneTests {
         let requests = await transport.requests
         #expect(requests.map(\.method) == [.post, .post])
         #expect(requests[0].url.absoluteString == Self.root + "/milestones")
-        #expect(requests.map(\.bodyText) == [
-            #"{"title":"v1.0","description":"Tracking","due_on":"2027-01-31T08:00:00Z"}"#, #"{"title":"Short"}"#,
+        #expect(requests.map(\.bodyObject) == [
+            jsonObject(#"{"title":"v1.0","description":"Tracking","due_on":"2027-01-31T08:00:00Z"}"#), jsonObject(#"{"title":"Short"}"#),
         ])
     }
 
@@ -98,6 +98,7 @@ struct MilestoneTests {
         (GitHubMilestoneUpdate(state: .closed), #"{"state":"closed"}"#),
         (GitHubMilestoneUpdate(state: .open), #"{"state":"open"}"#),
         (GitHubMilestoneUpdate(dueOn: Date(timeIntervalSince1970: 1_801_382_400.75)), #"{"due_on":"2027-01-31T08:00:00Z"}"#),
+        (GitHubMilestoneUpdate(dueOn: Date(timeIntervalSince1970: 1_800_014_400)), #"{"due_on":"2027-01-15T12:00:00Z"}"#),
         (GitHubMilestoneUpdate(title: "v2"), #"{"title":"v2"}"#),
         (GitHubMilestoneUpdate(description: ""), #"{"description":""}"#),
     ]
@@ -112,7 +113,8 @@ struct MilestoneTests {
         let request = try #require(await transport.requests.first)
         #expect(request.method == .patch)
         #expect(request.url.absoluteString == Self.root + "/milestones/4")
-        #expect(request.bodyText == json)
+        let expected = try #require(jsonObject(json))
+        #expect(request.bodyObject == expected)
     }
 
     @Test("Uses a created milestone's number on an issue")
@@ -128,7 +130,22 @@ struct MilestoneTests {
         )
 
         #expect(issue.milestone == milestone.reference)
-        #expect(await transport.requests.last?.bodyText == #"{"milestone":5}"#)
+        #expect(await transport.requests.last?.bodyObject == jsonObject(#"{"milestone":5}"#))
+    }
+
+    @Test("Keeps the client's errors for updates", arguments: [
+        (403, [:], GitHubError.forbidden(message: "No")), (404, [:], .notFound(message: "No")),
+        (422, [:], .validationFailed(message: "No")),
+        (429, ["Retry-After": "60"], .rateLimited(rateLimit: nil, retryAfter: .seconds(60))),
+    ] as [(Int, [String: String], GitHubError)])
+    func updateErrors(status: Int, headers: [String: String], expected: GitHubError) async throws {
+        let transport = MockTransport([.json(#"{"message":"No"}"#, status: status, headers: headers)])
+        await #expect(throws: expected) {
+            _ = try await GitHubClient(token: nil, transport: transport).updateMilestone(
+                owner: "octocat", repository: "Hello-World", number: 4, GitHubMilestoneUpdate(state: .closed)
+            )
+        }
+        #expect(await transport.requests.count == 1)
     }
 
     @Test("Reports validation errors and an interrupted create, each after one request")

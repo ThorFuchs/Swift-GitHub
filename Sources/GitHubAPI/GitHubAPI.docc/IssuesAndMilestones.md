@@ -25,6 +25,11 @@ while let current = page {
 }
 ```
 
+You have the complete list only when the loop ends normally. After an error or
+a cancellation, treat what you collected as partial.
+``GitHubClient/allItems(from:limit:)`` stops at its limit without an error, 1,000
+items by default, and pull requests count towards it.
+
 ### Move an issue to a milestone
 
 Get the milestone's number from the list, then set it on the issue. Only the

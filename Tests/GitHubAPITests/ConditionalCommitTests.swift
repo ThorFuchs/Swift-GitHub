@@ -3,65 +3,80 @@ import Foundation
 import Testing
 @testable import GitHubAPI
 
-/// A branch behind GitHub's `createCommitOnBranch`. It answers only once the
-/// given number of writers have sent their request.
+/// A one-time event that tests wait for, without timing.
+private actor Signal {
+    private var fired = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if !fired { await withCheckedContinuation { waiters.append($0) } }
+    }
+
+    func fire() {
+        fired = true
+        waiters.forEach { $0.resume() }
+        waiters = []
+    }
+}
+
+/// A branch behind GitHub's `createCommitOnBranch`. It holds the first
+/// writer's request until the second one's is under way too, and the second
+/// one's until the first has its commit.
 private actor BranchServer: HTTPTransport {
     private(set) var head: String
     private(set) var files: [String: Data]
     private(set) var requests: [HTTPRequest] = []
-    private var commits = 0
-    private let writers: Int
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private let secondArrived = Signal()
+    private let firstCommitted = Signal()
+    private let firstPath: String
 
-    init(head: String, files: [String: Data], writers: Int) {
+    init(head: String, files: [String: Data], firstPath: String) {
         self.head = head
         self.files = files
-        self.writers = writers
+        self.firstPath = firstPath
     }
 
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         requests.append(request)
-        if requests.count < writers {
-            await withCheckedContinuation { waiting.append($0) }
-        } else {
-            waiting.forEach { $0.resume() }
-            waiting = []
-        }
         let input = try commitInput(of: request)
+        let changes = try #require(input["fileChanges"] as? [String: [[String: String]]])
+        let isFirst = changes["additions"]?.contains { $0["path"] == firstPath } == true
+        if isFirst {
+            await secondArrived.wait()
+        } else {
+            await secondArrived.fire()
+            await firstCommitted.wait()
+        }
         let expected = try #require(input["expectedHeadOid"] as? String)
         guard expected == head else { return .json(ConditionalCommitTests.staleAnswer(expected)) }
-        let changes = try #require(input["fileChanges"] as? [String: [[String: String]]])
         for addition in changes["additions"] ?? [] {
             files[addition["path"]!] = Data(base64Encoded: addition["contents"]!)
         }
-        for deletion in changes["deletions"] ?? [] {
-            files[deletion["path"]!] = nil
-        }
-        commits += 1
-        head = String(repeating: "c", count: 39) + String(commits)
+        head = ConditionalCommitTests.newHead
+        if isFirst { await firstCommitted.fire() }
         return .json(ConditionalCommitTests.answer(sha: head))
     }
 }
 
-/// Holds one request until released, then returns an answer or fails.
+/// Holds one request until its task is cancelled, then returns an answer or
+/// fails as `URLSession` or a cancelled Swift task does.
 private actor HeldTransport: HTTPTransport {
-    private let answer: HTTPResponse?
+    private let result: Result<HTTPResponse, any Error>
     private(set) var requests = 0
-    private var arrival: CheckedContinuation<Void, Never>?
+    let arrived = Signal()
 
-    init(answer: HTTPResponse?) { self.answer = answer }
-
-    func arrived() async {
-        if requests == 0 { await withCheckedContinuation { arrival = $0 } }
-    }
+    init(_ result: Result<HTTPResponse, any Error>) { self.result = result }
 
     func send(_ request: HTTPRequest) async throws -> HTTPResponse {
         requests += 1
-        arrival?.resume()
-        // Ends when the task is cancelled.
-        try? await Task.sleep(for: .seconds(60))
-        guard let answer else { throw URLError(.cancelled) }
-        return answer
+        await arrived.fire()
+        let cancelled = Signal()
+        await withTaskCancellationHandler {
+            await cancelled.wait()
+        } onCancel: {
+            Task { await cancelled.fire() }
+        }
+        return try result.get()
     }
 }
 
@@ -144,36 +159,27 @@ struct ConditionalCommitTests {
         #expect(body?["variables"] as? NSDictionary == variables)
     }
 
-    @Test("Lets one of two writers on the same commit win, though they edit different files")
+    @Test("Refuses the second writer on the same commit, though it edits another file")
     func twoWriters() async throws {
         let server = BranchServer(
-            head: Self.head, files: ["report.md": Data("old".utf8), "rules.json": Data("{}".utf8)], writers: 2
+            head: Self.head, files: ["report.md": Data("old".utf8), "rules.json": Data("{}".utf8)], firstPath: "rules.json"
         )
-        let changes: [GitHubFileChange] = [
-            .write(path: "report.md", content: Data("new".utf8)),
-            .write(path: "rules.json", content: Data("[]".utf8)),
-        ]
 
-        let results = await withTaskGroup(of: Result<GitHubBranchCommit, any Error>.self) { group in
-            for change in changes {
-                group.addTask {
-                    do { return .success(try await commit(server, changes: [change])) } catch { return .failure(error) }
-                }
-            }
-            return await group.reduce(into: []) { $0.append($1) }
-        }
+        async let first = commit(server, changes: [.write(path: "rules.json", content: Data("[]".utf8))])
+        async let second = commit(server, changes: [.write(path: "report.md", content: Data("new".utf8))])
 
-        let commits = results.compactMap { try? $0.get() }
-        let stale = results.filter {
-            if case .failure(GitHubCommitError.staleHead(Self.head, _)) = $0 { true } else { false }
+        #expect(try await first.sha == Self.newHead)
+        do {
+            _ = try await second
+            Issue.record("The second writer must not commit")
+        } catch GitHubCommitError.staleHead(let expected, _) {
+            #expect(expected == Self.head)
         }
-        #expect(commits.map(\.sha) == [await server.head])
-        #expect(stale.count == 1)
         let requests = await server.requests
         #expect(requests.count == 2)
         #expect(try requests.map { try commitInput(of: $0)["expectedHeadOid"] as? String } == [Self.head, Self.head])
-        let changed = await [server.files["report.md"] == Data("new".utf8), server.files["rules.json"] == Data("[]".utf8)]
-        #expect(changed.filter { $0 }.count == 1)
+        #expect(await server.head == Self.newHead)
+        #expect(await server.files == ["report.md": Data("old".utf8), "rules.json": Data("[]".utf8)])
     }
 
     @Test("Recognizes a branch that moved during the ref update")
@@ -199,6 +205,7 @@ struct ConditionalCommitTests {
     }
 
     static let unclear: [String] = [
+        #"{"data":{"createCommitOnBranch":null},"errors":[{"message":"main is at x but expected y"}]}"#,
         #"{"data":{"createCommitOnBranch":null},"errors":[{"message":"Something went wrong while executing your query"}]}"#,
         #"{"errors":[{"message":"Something went wrong while executing your query"}]}"#,
         #"{"data":{"createCommitOnBranch":{"commit":{"oid":"\#(newHead)"},"ref":null}},"errors":[{"type":"FORBIDDEN","message":"No access to ref"}]}"#,
@@ -262,22 +269,23 @@ struct ConditionalCommitTests {
         #expect(await transport.requests.isEmpty)
     }
 
-    @Test("Cancelling during the request says that the outcome is unknown")
-    func cancelledDuring() async throws {
-        let transport = HeldTransport(answer: nil)
+    @Test("Cancelling during the request passes the transport's cancellation through", arguments: [true, false])
+    func cancelledDuring(asURLError: Bool) async throws {
+        let cancellation: any Error = asURLError ? URLError(.cancelled) : CancellationError()
+        let transport = HeldTransport(.failure(cancellation))
         let task = Task { try await commit(transport) }
-        await transport.arrived()
+        await transport.arrived.wait()
         task.cancel()
-        let error = await #expect(throws: GitHubCommitError.self) { _ = try await task.value }
-        guard case .outcomeUnknown(.cancelled) = error else { Issue.record("\(String(describing: error))"); return }
+        let error = await #expect(throws: (any Error).self) { _ = try await task.value }
+        #expect(asURLError ? (error as? URLError)?.code == .cancelled : error is CancellationError)
         #expect(await transport.requests == 1)
     }
 
     @Test("Returns a confirmed commit even if the task was cancelled meanwhile")
     func cancelledAfterAnswer() async throws {
-        let transport = HeldTransport(answer: .json(Self.answer(sha: Self.newHead)))
+        let transport = HeldTransport(.success(.json(Self.answer(sha: Self.newHead))))
         let task = Task { try await commit(transport) }
-        await transport.arrived()
+        await transport.arrived.wait()
         task.cancel()
         #expect(try await task.value.sha == Self.newHead)
     }
@@ -305,6 +313,8 @@ struct ConditionalCommitTests {
         ("main", head, "x", [.delete(path: "a/../b")]),
         ("main", head, "x", [.delete(path: "")]),
         ("main", head, "x", [.delete(path: "a"), .write(path: "a", content: Data())]),
+        ("main", head, "x", [.write(path: "a", content: Data()), .write(path: "a/b/c", content: Data())]),
+        ("main", head, "x", [.delete(path: "a/b"), .delete(path: "a")]),
         ("main", head, "x", (0...GitHubClient.maximumCommitChanges).map { .delete(path: "\($0)") }),
         ("main", head, "x", [.write(path: "a", content: Data(count: GitHubClient.maximumCommitContentSize + 1))]),
     ]
@@ -320,11 +330,20 @@ struct ConditionalCommitTests {
         #expect(await transport.requests.isEmpty)
     }
 
+    @Test("Allows replacing a file by a directory")
+    func fileToDirectory() async throws {
+        let transport = MockTransport([.json(Self.answer(sha: Self.newHead))])
+        _ = try await commit(transport, changes: [.delete(path: "a"), .write(path: "a/b", content: Data())])
+        #expect(await transport.requests.count == 1)
+    }
+
     @Test("Finds the GraphQL endpoint of known hosts only", arguments: [
         ("https://api.github.com", "https://api.github.com/graphql"),
         ("https://api.octo.ghe.com/", "https://api.octo.ghe.com/graphql"),
         ("https://ghe.example.com/api/v3/", "https://ghe.example.com/api/graphql"),
         ("https://proxy.example.com/github", nil),
+        ("https://proxy.example.com", nil),
+        ("https://api.github.com.example.com", nil),
     ] as [(String, String?)])
     func endpoints(root: String, expected: String?) async throws {
         let transport = MockTransport([.json(Self.answer(sha: Self.newHead))])

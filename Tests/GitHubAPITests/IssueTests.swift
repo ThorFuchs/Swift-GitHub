@@ -55,6 +55,45 @@ struct IssueTests {
         #expect(await transport.requests.map(\.url.absoluteString) == [Self.root + "/issues?state=open&per_page=2", next])
     }
 
+    @Test("Collects the issues behind pages with and without pull requests")
+    func mixedPages() async throws {
+        func link(_ page: Int) -> [String: String] {
+            ["Link": "<\(Self.root)/issues?state=all&per_page=3&page=\(page)>; rel=\"next\""]
+        }
+        func pull(_ number: Int) -> String { Fixtures.issue(id: 9_000 + number, number: number, pullRequest: true) }
+        func issue(_ number: Int) -> String { Fixtures.issue(id: 9_000 + number, number: number) }
+        let transport = MockTransport([
+            .json("[\(pull(10)),\(pull(9)),\(pull(8))]", headers: link(3)),
+            .json("[\(pull(7)),\(issue(6)),\(issue(5))]"),
+        ])
+        let client = GitHubClient(token: nil, transport: transport)
+
+        var numbers: [Int] = []
+        var page: GitHubPage<GitHubIssue>? = try await client.issues(
+            owner: "octocat", repository: "Hello-World", state: .all, perPage: 3
+        )
+        while let current = page {
+            numbers += current.items.filter { !$0.isPullRequest }.map(\.number)
+            page = try await client.nextPage(after: current)
+        }
+
+        #expect(numbers == [6, 5])
+        #expect(await transport.requests.count == 2)
+    }
+
+    @Test("Reports an error on a later page instead of ending the list")
+    func laterPageFails() async throws {
+        let transport = MockTransport([
+            .json("[\(Fixtures.issue())]", headers: ["Link": "<\(Self.root)/issues?page=2>; rel=\"next\""]),
+            .json("{}", status: 502),
+        ])
+        let client = GitHubClient(token: nil, transport: transport)
+        let first = try await client.issues(owner: "octocat", repository: "Hello-World", state: .all)
+        await #expect(throws: GitHubError.http(statusCode: 502, message: nil)) {
+            _ = try await client.allItems(from: first)
+        }
+    }
+
     @Test("Sends state, milestone and page size", arguments: [
         (GitHubStateFilter.open, nil, 0, "state=open&per_page=1"),
         (.closed, .number(4), 50, "state=closed&milestone=4&per_page=50"),
@@ -114,9 +153,9 @@ struct IssueTests {
     static let updates: [(GitHubIssueUpdate, String)] = [
         (GitHubIssueUpdate(state: .closed), #"{"state":"closed"}"#),
         (GitHubIssueUpdate(state: .open), #"{"state":"open"}"#),
-        (GitHubIssueUpdate(milestone: .set(4)), #"{"milestone":4}"#),
+        (GitHubIssueUpdate(milestone: .set(7)), #"{"milestone":7}"#),
         (GitHubIssueUpdate(milestone: .clear), #"{"milestone":null}"#),
-        (GitHubIssueUpdate(title: "New"), #"{"title":"New"}"#),
+        (GitHubIssueUpdate(title: "Review inputs"), #"{"title":"Review inputs"}"#),
         (GitHubIssueUpdate(body: .set("Text")), #"{"body":"Text"}"#),
         (GitHubIssueUpdate(body: .clear), #"{"body":null}"#),
     ]
@@ -131,7 +170,8 @@ struct IssueTests {
         let request = try #require(await transport.requests.first)
         #expect(request.method == .patch)
         #expect(request.url.absoluteString == Self.root + "/issues/7")
-        #expect(request.bodyText == json)
+        let expected = try #require(jsonObject(json))
+        #expect(request.bodyObject == expected)
     }
 
     @Test("Closes and reopens an issue")
@@ -167,8 +207,8 @@ struct IssueTests {
         let requests = await transport.requests
         #expect(requests.map(\.method) == [.post, .post])
         #expect(requests[0].url.absoluteString == Self.root + "/issues")
-        #expect(requests.map(\.bodyText) == [
-            #"{"title":"Found a bug","body":"It fails.","milestone":4}"#, #"{"title":"Short"}"#,
+        #expect(requests.map(\.bodyObject) == [
+            jsonObject(#"{"title":"Found a bug","body":"It fails.","milestone":4}"#), jsonObject(#"{"title":"Short"}"#),
         ])
     }
 
@@ -192,6 +232,8 @@ struct IssueTests {
     func writeErrors() async throws {
         let transport = MockTransport([
             .json(#"{"message":"Validation Failed"}"#, status: 422),
+            .json(#"{"message":"No permission"}"#, status: 403),
+            .json(#"{"message":"Not Found"}"#, status: 404),
             .json(#"{"message":"Slow down"}"#, status: 403, headers: ["Retry-After": "30"]),
         ])
         let client = GitHubClient(token: nil, transport: transport)
@@ -199,12 +241,17 @@ struct IssueTests {
         await #expect(throws: GitHubError.validationFailed(message: "Validation Failed")) {
             _ = try await client.createIssue(owner: "octocat", repository: "Hello-World", title: "x", milestone: 99)
         }
-        await #expect(throws: GitHubError.rateLimited(rateLimit: nil, retryAfter: .seconds(30))) {
-            _ = try await client.updateIssue(
-                owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(state: .closed)
-            )
+        for expected in [
+            GitHubError.forbidden(message: "No permission"), .notFound(message: "Not Found"),
+            .rateLimited(rateLimit: nil, retryAfter: .seconds(30)),
+        ] {
+            await #expect(throws: expected) {
+                _ = try await client.updateIssue(
+                    owner: "octocat", repository: "Hello-World", number: 7, GitHubIssueUpdate(state: .closed)
+                )
+            }
         }
-        #expect(await transport.requests.count == 2)
+        #expect(await transport.requests.count == 4)
     }
 
     @Test("Sends an interrupted create once and throws the transport's error")

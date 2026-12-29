@@ -35,10 +35,11 @@ extension GitHubClient {
     ///   - changes: The files to write and delete, each path once.
     /// - Returns: The commit that GitHub confirmed.
     /// - Throws: ``GitHubCommitError``; ``GitHubError`` if GitHub refused the
-    ///   request with a 4xx status or a rate limit; `CancellationError` or the
-    ///   credential provider's error before anything was sent. Only
-    ///   ``GitHubCommitError/outcomeUnknown(_:)`` leaves open whether the
-    ///   commit exists.
+    ///   request with a 4xx status or a rate limit; the credential provider's
+    ///   error before anything was sent; and `CancellationError` or the
+    ///   transport's cancellation error, unchanged. After
+    ///   ``GitHubCommitError/outcomeUnknown(_:)`` or a cancellation, the
+    ///   commit may exist: read the branch.
     public func commitFiles(
         owner: String,
         repository: String,
@@ -56,7 +57,7 @@ extension GitHubClient {
             throw GitHubCommitError.unsupportedHost(configuration.apiBaseURL)
         }
         let request = try await prepare(.post, url: url, body: GitHubJSON.encode(mutation))
-        // The last moment to stop without doubt about the outcome.
+        // The last moment to stop without sending anything.
         try Task.checkCancellation()
 
         let response: HTTPResponse
@@ -64,10 +65,9 @@ extension GitHubClient {
             response = try await dispatch(request)
         } catch let error as GitHubError where error.isRefusal {
             throw error
-        } catch is CancellationError {
-            throw GitHubCommitError.outcomeUnknown(.cancelled)
-        } catch let error as URLError where error.code == .cancelled {
-            throw GitHubCommitError.outcomeUnknown(.cancelled)
+        } catch let error where error is CancellationError || (error as? URLError)?.code == .cancelled {
+            // As everywhere in this client, cancellation passes unchanged.
+            throw error
         } catch {
             throw GitHubCommitError.outcomeUnknown(.noAnswer(error))
         }
@@ -101,11 +101,17 @@ enum GraphQLEndpoint {
         var path = components.percentEncodedPath
         while path.hasSuffix("/") { path.removeLast() }
         switch path {
-        case "": components.percentEncodedPath = "/graphql" // GitHub.com and GHE.com
+        case "" where isGitHubCloud(components.host): components.percentEncodedPath = "/graphql"
         case "/api/v3": components.percentEncodedPath = "/api/graphql" // GitHub Enterprise Server
         default: return nil
         }
         return components.url
+    }
+
+    /// GitHub.com, or GHE.com with its `api.SUBDOMAIN.ghe.com` hosts.
+    private static func isGitHubCloud(_ host: String?) -> Bool {
+        guard let host = host?.lowercased() else { return false }
+        return host == "api.github.com" || (host.hasPrefix("api.") && host.hasSuffix(".ghe.com"))
     }
 }
 
@@ -182,6 +188,20 @@ private struct CommitMutation: Encodable {
             }
             if case .write(_, let content) = change { size += content.count }
         }
+        // Two written files, or two deleted ones, can't be file and directory
+        // at once. Replacing a file by a directory is a deletion and a write.
+        let written = Set(changes.compactMap { if case .write(let path, _) = $0 { path } else { nil } })
+        for group in [written, paths.subtracting(written)] {
+            for path in group {
+                var parent = path[...]
+                while let slash = parent.lastIndex(of: "/") {
+                    parent = parent[..<slash]
+                    guard !group.contains(String(parent)) else {
+                        throw GitHubCommitError.invalidRequest("\(parent) can't be a file and the directory of \(path)")
+                    }
+                }
+            }
+        }
         guard size <= GitHubClient.maximumCommitContentSize else {
             throw GitHubCommitError.invalidRequest("More than \(GitHubClient.maximumCommitContentSize) bytes of content")
         }
@@ -241,12 +261,12 @@ private struct CommitAnswer: Decodable, Sendable {
             hasExtensions = container.contains(.extensions)
         }
 
-        /// The comparison with the expected commit failed.
-        var isStaleHead: Bool {
+        /// Whether the comparison with the expected commit failed.
+        func isStaleHead(expected: String) -> Bool {
             if type == "STALE_DATA" { return true }
             // The branch moved between GitHub's check and its ref update.
             guard let message else { return false }
-            return message.contains("is at ") && message.contains("but expected ")
+            return message.contains("is at ") && message.contains("but expected \(expected)")
         }
 
         /// GitHub's types for errors raised instead of carrying out a mutation.
@@ -300,7 +320,7 @@ private struct CommitAnswer: Decodable, Sendable {
             let sha = payload?.commit?.oid.map { " with commit \($0)" } ?? ""
             return GitHubCommitError.outcomeUnknown(.unclearAnswer("Partial result\(sha): \(message)"))
         }
-        if errors.contains(where: \.isStaleHead) {
+        if errors.contains(where: { $0.isStaleHead(expected: expectedHeadSHA) }) {
             return GitHubCommitError.staleHead(expectedHeadSHA: expectedHeadSHA, message: message)
         }
         if errors.contains(where: \.isRateLimit) {

@@ -38,8 +38,9 @@ public struct GitHubBranchCommit: Hashable, Sendable {
 /// Why ``GitHubClient/commitFiles(owner:repository:branch:expectedHeadSHA:message:changes:)``
 /// returned no commit.
 ///
-/// Only ``outcomeUnknown(_:)`` leaves open whether the commit exists. After
-/// every other error, the call didn't change the branch.
+/// Among these, only ``outcomeUnknown(_:)`` leaves open whether the commit
+/// exists. Cancellation isn't one of them: it passes unchanged and leaves the
+/// outcome open too.
 public enum GitHubCommitError: Error, Sendable, CustomStringConvertible {
     /// The arguments can't be sent, such as two changes to one path. Nothing
     /// was sent.
@@ -60,8 +61,6 @@ public enum GitHubCommitError: Error, Sendable, CustomStringConvertible {
 
     /// Why it's open whether a commit exists.
     public enum UnknownOutcome: Sendable {
-        /// The task was cancelled while the request was under way.
-        case cancelled
         /// The transport failed, or GitHub answered with a server error.
         case noAnswer(any Error)
         /// GitHub answered, but the answer neither confirms nor rules out the
@@ -85,8 +84,6 @@ public enum GitHubCommitError: Error, Sendable, CustomStringConvertible {
             "The branch no longer points to \(expected): \(message)"
         case .rejected(let type, let message):
             "GitHub refused the commit" + (type.map { " (\($0))" } ?? "") + ": \(message)"
-        case .outcomeUnknown(.cancelled):
-            "Cancelled while the commit was under way; it may exist"
         case .outcomeUnknown(.noAnswer(let error)):
             "No answer to the commit; it may exist: \(error)"
         case .outcomeUnknown(.unclearAnswer(let reason)):

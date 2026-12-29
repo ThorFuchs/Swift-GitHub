@@ -27,14 +27,16 @@ do {
     // Read the new state and review again.
 } catch GitHubCommitError.outcomeUnknown {
     // Read the branch before doing anything else.
+} catch is CancellationError {
+    // Read the branch before you try again.
 }
 ```
 
 ### Read the branch after an unknown outcome
 
 ``GitHubCommitError/outcomeUnknown(_:)`` means that the request was handed
-over, but no clear answer came back: the connection dropped, the task was
-cancelled or GitHub answered with a server error. Keep your change and read
+over, but no clear answer came back: the connection dropped, GitHub answered
+with a server error or its answer named no commit. Keep your change and read
 the branch:
 
 - It still points to the expected commit: nothing was committed so far. A
@@ -51,9 +53,14 @@ keeps its history. It can report
 ``GitHubCommitError/staleHead(expectedHeadSHA:message:)`` because of your own
 first commit, though, so read the branch then too.
 
-Cancelling before the request is handed over throws `CancellationError`, and
-nothing was sent. If GitHub's confirmation arrives in a cancelled task, you
-still get the commit.
+### Read the branch after a cancellation
+
+Cancellation passes unchanged, as in the rest of the client:
+`CancellationError`, or the transport's own error such as `URLError.cancelled`.
+A task cancelled before the request is handed over sends nothing. The error
+doesn't tell you whether that was the case, so read the branch as above before
+you try again. If GitHub's confirmation arrives in a cancelled task, you still
+get the commit.
 
 ### Limits
 
@@ -65,6 +72,7 @@ still get the commit.
 - A call takes up to ``GitHubClient/maximumCommitChanges`` changes and
   ``GitHubClient/maximumCommitContentSize`` bytes of content. GitHub may
   refuse less.
+- Each path appears once, and no path is both a file and a directory.
 - It works with GitHub.com, GHE.com and GitHub Enterprise Server API roots
   that end in `/api/v3`. Other roots throw
   ``GitHubCommitError/unsupportedHost(_:)``. There's no fallback to a read

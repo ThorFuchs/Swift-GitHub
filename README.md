@@ -75,6 +75,8 @@ if let milestone = milestones.first {
 
 Updates send only the fields you set. Lists contain pull requests too; check
 `isPullRequest`. The client never repeats a create on its own.
+[Examples/IssueReader](Examples/IssueReader) reads all pages of a public
+repository.
 
 ### Committing on a reviewed state
 
@@ -90,7 +92,7 @@ let commit = try await client.commitFiles(
 ```
 
 If the branch moved, it throws `GitHubCommitError.staleHead` and commits
-nothing. After `outcomeUnknown`, read the branch first: the commit may exist.
+nothing. After `outcomeUnknown` or a cancellation, read the branch first: the commit may exist.
 
 ### Signing in
 
