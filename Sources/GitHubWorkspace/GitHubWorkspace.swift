@@ -19,7 +19,7 @@ public import GitHubAPI
 /// If the branch moved since the base commit, publishing builds the commit
 /// on the branch's new state, as long as no one else changed the same files.
 /// Otherwise it throws ``GitHubWorkspaceError/conflict(paths:)`` and keeps
-/// the changes.
+/// the changes; ``update()`` and ``resolve(_:with:)`` settle the conflict.
 public actor GitHubWorkspace {
     /// The client for all requests.
     public nonisolated let client: GitHubClient
@@ -122,7 +122,9 @@ public actor GitHubWorkspace {
         // Files added below this directory, and directories they create.
         let prefix = directory.isEmpty ? "" : directory + "/"
         for path in changeset.paths where path.hasPrefix(prefix) {
-            guard let change = changeset[path], change.isAddition else { continue }
+            // Also changed files that the base commit no longer has, because
+            // someone else deleted them.
+            guard let change = changeset[path], case .write(let data) = change.kind else { continue }
             exists = true
             let rest = path.dropFirst(prefix.count)
             if let slash = rest.firstIndex(of: "/") {
@@ -132,11 +134,9 @@ public actor GitHubWorkspace {
                         name: name, path: prefix + name, kind: .directory, status: .containsChanges, size: nil
                     )
                 }
-            } else {
-                var size: Int?
-                if case .write(let data) = change.kind { size = data.count }
+            } else if result[String(rest)] == nil {
                 result[String(rest)] = WorkspaceEntry(
-                    name: String(rest), path: path, kind: .file, status: .added, size: size
+                    name: String(rest), path: path, kind: .file, status: .added, size: data.count
                 )
             }
         }
@@ -368,6 +368,126 @@ public actor GitHubWorkspace {
             changeset.discard(path)
             advance(path)
         }
+        return currentVersion(of: path)
+    }
+
+    // MARK: - Updating and resolving conflicts
+
+    /// Moves the workspace to the branch's current commit and keeps the
+    /// unpublished changes.
+    ///
+    /// Files you didn't change then read as they are on the branch now. Changes
+    /// to files that someone else changed too stay pending and are returned as
+    /// conflicts, with all three versions. Until you settle them with
+    /// ``resolve(_:with:)`` or ``discardChanges(to:)``, publishing throws
+    /// ``GitHubWorkspaceError/conflict(paths:)``. Changes that the branch
+    /// already contains are dropped.
+    ///
+    /// Nothing is sent to the branch. Call it again at any time, such as after
+    /// reopening a saved changeset, to get the remaining conflicts. It waits
+    /// for a running publish. If the base commit moved, every path gets a new
+    /// ``WorkspaceFileVersion``.
+    ///
+    /// - Returns: The conflicts, sorted by path; empty if there are none.
+    /// - Throws: `CancellationError`, `GitHubError`, or the transport's error.
+    ///   The workspace doesn't change then.
+    @discardableResult
+    public func update() async throws -> [WorkspaceConflict] {
+        await beginPublishing()
+        defer { endPublishing() }
+        try Task.checkCancellation()
+
+        let owner = location.owner
+        let repository = location.repository
+        let head = try await client.branchReference(owner: owner, repository: repository, branch: location.branch).objectSHA
+        let commit = try await client.commit(owner: owner, repository: repository, sha: head)
+
+        var blobs: [String: Data] = [:]
+        var found: [WorkspaceConflict] = []
+        var agreed: [String] = []
+        while true {
+            // Edits made while loading are compared in another round, which
+            // loads only what it doesn't have yet.
+            let snapshot = changeset
+            found = []
+            agreed = []
+            for path in snapshot.paths {
+                guard let change = snapshot[path] else { continue }
+                let current = try await entry(at: path, under: commit.treeSHA)
+                let isFile = current == nil || current?.kind == .blob
+                if isFile, current?.sha == change.baseBlobSHA { continue }
+
+                var versions: [String: Data] = [:]
+                for sha in [change.baseBlobSHA, isFile ? current?.sha : nil].compactMap({ $0 }) {
+                    if blobs[sha] == nil {
+                        blobs[sha] = try await client.blob(owner: owner, repository: repository, sha: sha).content
+                    }
+                    versions[sha] = blobs[sha]
+                }
+                var local: Data?
+                if case .write(let content) = change.kind { local = content }
+                let remote = isFile ? current.flatMap { versions[$0.sha] } : nil
+                if isFile, local == remote {
+                    agreed.append(path)
+                    continue
+                }
+                found.append(WorkspaceConflict(
+                    path: path, base: change.baseBlobSHA.flatMap { versions[$0] }, local: local, remote: remote,
+                    isRemoteFile: isFile, remoteCommitSHA: commit.sha,
+                    version: currentVersion(of: path), remoteBlobSHA: isFile ? current?.sha : nil,
+                    remoteMode: isFile ? current?.mode : nil
+                ))
+            }
+            try Task.checkCancellation()
+            if snapshot == changeset { break }
+        }
+
+        // No suspension from here on.
+        let moved = changeset.baseCommitSHA != commit.sha
+        changeset.baseCommitSHA = commit.sha
+        changeset.baseTreeSHA = commit.treeSHA
+        for path in agreed { changeset.discard(path) }
+        if moved { advanceBase() } else { advance(agreed) }
+        return found.map { conflict in
+            var conflict = conflict
+            conflict.version = currentVersion(of: conflict.path)
+            return conflict
+        }
+    }
+
+    /// Settles a conflict with the content the file should get.
+    ///
+    /// Pass the merged content, ``WorkspaceConflict/local`` to keep your
+    /// version, or ``WorkspaceConflict/remote`` to take the branch's. The
+    /// result is a pending change based on the version you compared with, so
+    /// if someone changes the file once more, publishing reports a new
+    /// conflict. Nothing is sent to GitHub.
+    ///
+    /// - Parameters:
+    ///   - conflict: A conflict from ``update()``.
+    ///   - content: The file's content; `nil` to delete it.
+    /// - Returns: The file's new version.
+    /// - Throws: ``WorkspaceVersionConflict`` if the file changed in the
+    ///   workspace or the workspace moved since `conflict` was found,
+    ///   ``GitHubWorkspaceError/notAFile(_:)`` if the branch has a directory
+    ///   or submodule at the path, or `CancellationError`. Nothing changes
+    ///   then.
+    @discardableResult
+    public func resolve(_ conflict: WorkspaceConflict, with content: Data?) throws -> WorkspaceFileVersion {
+        let path = conflict.path
+        try Task.checkCancellation()
+        try check(conflict.version, for: path)
+        guard conflict.isRemoteFile else { throw GitHubWorkspaceError.notAFile(path) }
+        if content == conflict.remote {
+            changeset.discard(path)
+        } else {
+            changeset.record(PendingChange(
+                path: path, kind: content.map { .write($0) } ?? .delete,
+                baseBlobSHA: conflict.remoteBlobSHA,
+                baseMode: conflict.remoteMode ?? changeset[path]?.baseMode
+            ))
+        }
+        advance(path)
         return currentVersion(of: path)
     }
 
@@ -603,8 +723,8 @@ public actor GitHubWorkspace {
             if case .delete = change.kind { return false }
             return true
         }
-        if changeset.paths.contains(where: { $0.hasPrefix(path + "/") && changeset[$0]?.isAddition == true }) {
-            return true
+        for changed in changeset.paths where changed.hasPrefix(path + "/") {
+            if case .write = changeset[changed]?.kind { return true }
         }
         return try await entry(at: path, under: changeset.baseTreeSHA) != nil
     }
@@ -868,6 +988,37 @@ public struct WorkspaceVersionConflict: Error, Hashable, Sendable {
     }
 }
 
+/// A file changed both in the workspace and on the branch.
+///
+/// ``GitHubWorkspace/update()`` finds conflicts. Compare or merge the three
+/// versions and settle the conflict with
+/// ``GitHubWorkspace/resolve(_:with:)``.
+public struct WorkspaceConflict: Hashable, Sendable, Identifiable {
+    /// The file's path from the repository root.
+    public let path: String
+    /// The content your change started from, or `nil` if the file didn't exist.
+    public let base: Data?
+    /// Your content, or `nil` if you deleted the file.
+    public let local: Data?
+    /// The content at ``remoteCommitSHA``, or `nil` if there's no such file.
+    public let remote: Data?
+    /// Whether the path is a file on the branch or free for one.
+    ///
+    /// If `false`, the branch has a directory or submodule there. Save your
+    /// content to another path if you need it, then drop this change with
+    /// ``GitHubWorkspace/discardChanges(to:)``.
+    public let isRemoteFile: Bool
+    /// The commit that ``remote`` was read from.
+    public let remoteCommitSHA: String
+    /// The file's version in the workspace when the conflict was found.
+    public internal(set) var version: WorkspaceFileVersion
+    let remoteBlobSHA: String?
+    let remoteMode: String?
+
+    /// The path.
+    public var id: String { path }
+}
+
 /// An error from a ``GitHubWorkspace``.
 public enum GitHubWorkspaceError: Error, Hashable, Sendable {
     /// No file or directory at the path.
@@ -881,7 +1032,8 @@ public enum GitHubWorkspaceError: Error, Hashable, Sendable {
     /// There are no changes.
     case nothingToPublish
     /// Someone else changed these files on the branch since the base commit.
-    /// The changes are kept.
+    /// The changes are kept; ``GitHubWorkspace/update()`` returns the versions
+    /// to compare.
     case conflict(paths: [String])
     /// The branch moved during every publishing attempt.
     case branchKeepsMoving

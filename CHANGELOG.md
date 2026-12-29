@@ -19,6 +19,13 @@
   refusal and an unknown outcome apart; cancellation passes unchanged.
   `GitHubWorkspace.publish` is
   unchanged.
+- **Resolving conflicts.** `GitHubWorkspace.update()` moves the workspace to
+  the branch's current commit, keeps the unpublished changes and returns a
+  `WorkspaceConflict` for each file changed on both sides, with the common
+  base, your version and the branch's. `resolve(_:with:)` settles one with
+  the content you choose. A further change on the branch is reported as a
+  new conflict. `entries(in:)` also lists changed files that someone else
+  deleted.
 - **Fixed: editing a file again could hide a conflict.** If someone else
   changed a file on the branch while you edited it during a publish, a later
   write or deletion of that file took their version as its base. The next
