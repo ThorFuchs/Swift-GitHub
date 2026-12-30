@@ -224,7 +224,7 @@ private struct CommitMutation: Encodable {
     }
 }
 
-private enum CommitSHA {
+enum CommitSHA {
     /// A full SHA-1 or SHA-256 object name.
     static func isValid(_ text: String) -> Bool {
         (text.utf8.count == 40 || text.utf8.count == 64) && text.utf8.allSatisfy { byte in

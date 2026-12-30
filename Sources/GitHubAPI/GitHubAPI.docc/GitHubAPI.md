@@ -73,7 +73,14 @@ the token in descriptions or logs.
 
 ### Pull requests
 
+- <doc:PullRequestReviews>
 - ``GitHubPullRequest``
+- ``GitHubPullRequestEndpoint``
+- ``GitHubRepositoryReference``
+- ``GitHubPullRequestReview``
+- ``GitHubReviewState``
+- ``GitHubReviewEvent``
+- ``GitHubReviewRequestError``
 
 ### Files and Git data
 
