@@ -133,18 +133,16 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
     public var number: Int
     /// The title.
     public var title: String
-    /// `open` or `closed`.
+    /// `open` or `closed`. A merged one is closed and has a ``mergedAt``.
     public var state: String
-    /// Whether it's a draft.
+    /// Whether it's a draft. A closed pull request can be one too.
     public var isDraft: Bool
     /// The pull request's page.
     public var htmlURL: URL?
-    /// The branch with the changes.
-    public var headBranch: String?
-    /// The latest commit of the branch with the changes.
-    public var headSHA: String?
-    /// The branch it merges into.
-    public var baseBranch: String?
+    /// The side with the changes, if GitHub reported it.
+    public var head: GitHubPullRequestEndpoint?
+    /// The side it merges into, if GitHub reported it.
+    public var base: GitHubPullRequestEndpoint?
     /// When it was merged; `nil` if it wasn't.
     public var mergedAt: Date?
 
@@ -166,17 +164,47 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
         self.htmlURL = htmlURL
     }
 
+    /// The branch with the changes: the ``head``'s branch.
+    public var headBranch: String? {
+        get { head?.branch }
+        set { Self.set(\.branch, of: &head, to: newValue) }
+    }
+
+    /// The latest commit of the branch with the changes: the ``head``'s SHA.
+    public var headSHA: String? {
+        get { head?.sha }
+        set { Self.set(\.sha, of: &head, to: newValue) }
+    }
+
+    /// The branch it merges into: the ``base``'s branch.
+    public var baseBranch: String? {
+        get { base?.branch }
+        set { Self.set(\.branch, of: &base, to: newValue) }
+    }
+
+    /// The commit of the base that GitHub reported: the ``base``'s SHA.
+    public var baseSHA: String? {
+        get { base?.sha }
+        set { Self.set(\.sha, of: &base, to: newValue) }
+    }
+
+    private static func set(
+        _ field: WritableKeyPath<GitHubPullRequestEndpoint, String?>,
+        of endpoint: inout GitHubPullRequestEndpoint?,
+        to value: String?
+    ) {
+        if endpoint == nil, value == nil { return }
+        var changed = endpoint ?? GitHubPullRequestEndpoint()
+        changed[keyPath: field] = value
+        endpoint = changed
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id, number, title, state
         case isDraft = "draft"
         case htmlURL = "html_url"
         case head, base
         case mergedAt = "merged_at"
-    }
-
-    private struct Side: Decodable {
-        var ref: String?
-        var sha: String?
     }
 
     /// Decodes a pull request from the API's JSON.
@@ -191,10 +219,8 @@ public struct GitHubPullRequest: Decodable, Hashable, Sendable, Identifiable {
         state = try container.decodeIfPresent(String.self, forKey: .state) ?? "open"
         isDraft = try container.decodeIfPresent(Bool.self, forKey: .isDraft) ?? false
         htmlURL = try container.decodeURLIfPresent(forKey: .htmlURL)
-        let head = try container.decodeIfPresent(Side.self, forKey: .head)
-        headBranch = head?.ref
-        headSHA = head?.sha
-        baseBranch = try container.decodeIfPresent(Side.self, forKey: .base)?.ref
+        head = try container.decodeIfPresent(GitHubPullRequestEndpoint.self, forKey: .head)
+        base = try container.decodeIfPresent(GitHubPullRequestEndpoint.self, forKey: .base)
         mergedAt = try container.decodeDateIfPresent(forKey: .mergedAt)
     }
 }
