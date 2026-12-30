@@ -59,7 +59,9 @@ the token in descriptions or logs.
 ### Issues and milestones
 
 - <doc:IssuesAndMilestones>
+- <doc:IssueComments>
 - ``GitHubIssue``
+- ``GitHubIssueComment``
 - ``GitHubMilestone``
 - ``GitHubMilestoneReference``
 - ``GitHubItemState``
